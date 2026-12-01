@@ -592,14 +592,60 @@ function toggleLink(text, start, end) {
 function unlinkAll(text, title) {
   return text.replace(linkRegexFor(title), m => m.slice(2, -2).trim());
 }
+// ─── ⌘K LINKS (auto-linking words) ─────────────────────────────────
+// data.links = [{ id, term, pageId, category, scope: "category" | "universal" }]
+// A link applies to an entry when: it's universal, or the entry is a Library
+// page in the link's category, or the entry opted in (entry.linkOn) — and the
+// entry hasn't opted out (entry.linkOff). A page never links to itself.
+function linkApplies(link, ctx) {
+  if (link.pageId && link.pageId === ctx.entryId) return false;
+  if ((ctx.linkOff || []).includes(link.id)) return false;
+  if ((ctx.linkOn || []).includes(link.id)) return true;
+  if (link.scope === "universal") return true;
+  return ctx.kind === "library" && !!link.category && ctx.category === link.category;
+}
+const termPattern = (term) => term.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+// Where do these links' words appear in `text`? Skips [[bracket links]] and URLs.
+function findAutoLinks(text, links) {
+  if (!text || !links || !links.length) return [];
+  const sorted = links.filter(l => normTitle(l.term)).sort((a, b) => b.term.length - a.term.length);
+  if (!sorted.length) return [];
+  const byNorm = new Map(sorted.map(l => [normTitle(l.term), l]));
+  const re = new RegExp("(?<![\\p{L}\\p{N}_])(?:" + sorted.map(l => termPattern(l.term)).join("|") + ")(?![\\p{L}\\p{N}_])", "giu");
+  const blocked = [];
+  for (const m of text.matchAll(WIKI_RE)) blocked.push([m.index, m.index + m[0].length]);
+  for (const m of text.matchAll(URL_RE)) blocked.push([m.index, m.index + m[0].length]);
+  const out = [];
+  for (const m of text.matchAll(re)) {
+    const s0 = m.index, e0 = s0 + m[0].length;
+    if (blocked.some(([a, b]) => s0 < b && e0 > a)) continue;
+    const link = byNorm.get(normTitle(m[0]));
+    if (link) out.push({ start: s0, end: e0, link });
+  }
+  return out;
+}
+function withLinkPrefs(entry, prefs) {
+  if (!prefs) return entry;
+  const out = { ...entry };
+  ["linkOn", "linkOff"].forEach(k => { const v = prefs[k] || []; if (v.length) out[k] = v; else delete out[k]; });
+  return out;
+}
+const samePrefs = (entry, prefs) => !prefs || (
+  JSON.stringify(entry.linkOn || []) === JSON.stringify(prefs.linkOn || []) &&
+  JSON.stringify(entry.linkOff || []) === JSON.stringify(prefs.linkOff || []));
+const prefsOf = (entry) => ({ linkOn: entry?.linkOn || [], linkOff: entry?.linkOff || [] });
+
 const entryLabel = (entry) => (entry?.title || (entry?.text || "").split("\n")[0]
   .replace(/^#{1,3}\s+|^\s*(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
   .replace(/\*\*|__|\[\[|\]\]/g, "").slice(0, 40) || "Untitled");
 
 // Under the editor: the page's outgoing links, and the pages that link here
-function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef }) {
+function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef, autoLinks, onFollowAuto, onUnlinkAuto }) {
   const links = extractLinks(text);
-  if (!links.length && !(backlinks && backlinks.length)) return null;
+  const autos = [];
+  const seenAuto = new Set();
+  findAutoLinks(text, autoLinks).forEach(h => { if (!seenAuto.has(h.link.id)) { seenAuto.add(h.link.id); autos.push(h.link); } });
+  if (!links.length && !autos.length && !(backlinks && backlinks.length)) return null;
   const chip = (ok) => ({
     display: "inline-flex", alignItems: "center", borderRadius: 12, overflow: "hidden",
     border: ok ? "1px solid #85B7EB" : "1px dashed #b4b2a9", background: ok ? "#E6F1FB" : "transparent",
@@ -611,9 +657,18 @@ function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef }) {
   const meta = (e) => e.metaKey || e.ctrlKey;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-      {links.length > 0 && (
+      {(links.length > 0 || autos.length > 0) && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
           <span style={{ color: "#999996", marginRight: 2 }}>Links:</span>
+          {autos.map(l => (
+            <span key={"auto-" + l.id} style={chip(l.exists)} data-link-chip={l.term}>
+              <button onMouseDown={e => e.preventDefault()} onClick={e => onFollowAuto(l.id, meta(e))}
+                title={l.exists ? "Open here · ⌘-click opens a separate window" : "Page doesn't exist yet — click to create it"}
+                style={chipBtn(l.exists)}>{l.exists ? l.term : `+ ${l.term}`}</button>
+              <button onMouseDown={e => e.preventDefault()} onClick={() => onUnlinkAuto(l.id)} title="Don't link this word on this page"
+                style={{ ...chipBtn(l.exists), padding: "2px 8px 2px 3px", color: "#999996" }}>×</button>
+            </span>
+          ))}
           {links.map(t => {
             const ok = exists(t);
             return (
@@ -644,8 +699,27 @@ function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef }) {
   );
 }
 
-function FormattedText({ children, onLink, linkExists }) {
+function FormattedText({ children, onLink, linkExists, autoLinks, onAutoLink }) {
   if (typeof children !== "string") return <span>{children}</span>;
+  // Words linked with ⌘K become links; everything else gets URL / address linking
+  const withAuto = (str, key) => {
+    const hits = onAutoLink ? findAutoLinks(str, autoLinks) : [];
+    if (!hits.length) return <Linkify key={key}>{str}</Linkify>;
+    const out = [];
+    let last = 0;
+    hits.forEach((h, i) => {
+      if (h.start > last) out.push(<Linkify key={`${key}-t${i}`}>{str.slice(last, h.start)}</Linkify>);
+      out.push(
+        <a key={`${key}-a${i}`} href="#" data-auto-link={h.link.term}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); onAutoLink(h.link.id, e.metaKey || e.ctrlKey); }}
+          title={h.link.exists ? "Open · ⌘-click opens a separate window" : "Page doesn't exist yet — click to create it"}
+          style={{ color: h.link.exists ? "#185FA5" : "#888885", textDecoration: "underline", textDecorationStyle: h.link.exists ? "solid" : "dashed", textUnderlineOffset: 2, cursor: "pointer" }}
+        >{str.slice(h.start, h.end)}</a>);
+      last = h.end;
+    });
+    if (last < str.length) out.push(<Linkify key={`${key}-end`}>{str.slice(last)}</Linkify>);
+    return <span key={key}>{out}</span>;
+  };
   // Split by formatting markers: **bold** and __underline__
   // Process line by line to preserve whitespace/newlines
   const formatLine = (line, lineIdx) => {
@@ -672,9 +746,9 @@ function FormattedText({ children, onLink, linkExists }) {
     return parts.map((part, i) => {
       const key = `${lineIdx}-${i}`;
       // Apply linkify to each text segment
-      if (part.type === "bold") return <strong key={key}><Linkify>{part.content}</Linkify></strong>;
-      if (part.type === "underline") return <span key={key} style={{ textDecoration: "underline" }}><Linkify>{part.content}</Linkify></span>;
-      return <Linkify key={key}>{part.content}</Linkify>;
+      if (part.type === "bold") return <strong key={key}>{withAuto(part.content, key + "b")}</strong>;
+      if (part.type === "underline") return <span key={key} style={{ textDecoration: "underline" }}>{withAuto(part.content, key + "u")}</span>;
+      return withAuto(part.content, key);
     });
   };
   // Pull out [[links]] first, then apply bold/underline to the text between them
@@ -1275,7 +1349,16 @@ function withTitle(entry, title) {
 }
 // When a Library page is renamed, rewrite [[Old Title]] → [[New Title]] everywhere
 // (unless another page still has the old title).
+// Deleting a page removes the ⌘K links that pointed at it
+function dropLinksToPage(d, pageId) {
+  if (!(d.links || []).some(l => l.pageId === pageId)) return d;
+  return { ...d, links: d.links.filter(l => l.pageId !== pageId) };
+}
+
 function renameLinks(d, oldTitle, newTitle, selfId) {
+  if ((d.links || []).some(l => l.pageId === selfId && normTitle(l.term) === normTitle(oldTitle))) {
+    d = { ...d, links: d.links.map(l => (l.pageId === selfId && normTitle(l.term) === normTitle(oldTitle) ? { ...l, term: newTitle } : l)) };
+  }
   const taken = Object.values(d.library || {}).some(list => list.some(e => e.id !== selfId && normTitle(e.title) === normTitle(oldTitle)));
   if (taken) return d;
   const fix = (e) => (e.text && linkRegexFor(oldTitle).test(e.text) ? { ...e, text: e.text.replace(linkRegexFor(oldTitle), `[[${newTitle}]]`) } : e);
@@ -1472,9 +1555,17 @@ const wikiKey = new PluginKey("wikiLinks");
 function buildWikiDecos(doc, getOpts) {
   const decos = [];
   const exists = getOpts().linkExists;
+  const autoLinks = getOpts().autoLinks || [];
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true;
-    const text = node.textBetween(0, node.content.size, undefined, "￼");
+    const text = node.textBetween(0, node.content.size, undefined, "\ufffc");
+    findAutoLinks(text, autoLinks).forEach(h => {
+      decos.push(Decoration.inline(pos + 1 + h.start, pos + 1 + h.end, {
+        class: h.link.exists ? "wiki-link" : "wiki-link wiki-missing",
+        "data-link-id": h.link.id,
+        title: h.link.exists ? "Click to open · ⌘-click: separate window · Alt-click: edit the words · ⌘K: unlink here" : "Click to create this page · Alt-click: edit the words",
+      }));
+    });
     for (const m of text.matchAll(WIKI_RE)) {
       const title = m[1].trim();
       const from = pos + 1 + m.index;
@@ -1492,7 +1583,7 @@ function buildWikiDecos(doc, getOpts) {
 function wikiLinkExtension(getOpts) {
   const hit = (event) => {
     if (event.altKey || event.shiftKey || !getOpts().onLinkClick) return null;
-    return event.target && event.target.closest ? event.target.closest("[data-wiki]") : null;
+    return event.target && event.target.closest ? event.target.closest("[data-wiki], [data-link-id]") : null;
   };
   return Extension.create({
     name: "wikiLinks",
@@ -1511,7 +1602,9 @@ function wikiLinkExtension(getOpts) {
               const el = hit(event);
               if (!el) return false;
               event.preventDefault();
-              getOpts().onLinkClick(el.getAttribute("data-wiki"), event.metaKey || event.ctrlKey);
+              const nw = event.metaKey || event.ctrlKey;
+              if (el.hasAttribute("data-link-id")) getOpts().onAutoLinkClick && getOpts().onAutoLinkClick(el.getAttribute("data-link-id"), nw);
+              else getOpts().onLinkClick(el.getAttribute("data-wiki"), nw);
               return true;
             },
           },
@@ -1521,7 +1614,36 @@ function wikiLinkExtension(getOpts) {
   });
 }
 
-// ⌘K: unlink if the cursor is on a [[link]], otherwise link the selection.
+// ⌘K: on a [[bracket link]] → remove the brackets; on a linked word → stop
+// linking it on this page; with words selected → make them a link.
+// Returns true if it did something (otherwise ⌘K falls through to Search).
+function handleLinkKey(view, opts) {
+  const { state } = view;
+  const { from, to, empty, $from, $to } = state.selection;
+  if (!$from.sameParent($to) || !$from.parent.isTextblock) return false;
+  const block = $from.parent, start = $from.start();
+  const text = block.textBetween(0, block.content.size, undefined, "\ufffc");
+  const a0 = from - start, b0 = to - start;
+  for (const m of text.matchAll(WIKI_RE)) {
+    const ms = m.index, me = ms + m[0].length;
+    if (a0 >= ms && a0 <= me && b0 <= me) {
+      view.dispatch(state.tr.delete(start + me - 2, start + me).delete(start + ms, start + ms + 2));
+      return true;
+    }
+  }
+  const auto = findAutoLinks(text, opts.autoLinks).find(h => a0 >= h.start && a0 <= h.end && b0 <= h.end);
+  if (auto && opts.onUnlinkAuto) { opts.onUnlinkAuto(auto.link.id); return true; }
+  if (empty || !opts.onCreateLink) return false;
+  let a = a0, b = b0;
+  while (a < b && /\s/.test(text[a])) a++;
+  while (b > a && /\s/.test(text[b - 1])) b--;
+  const sel = text.slice(a, b);
+  if (!sel || /[\[\]\ufffc\n]/.test(sel) || sel.length > 80) return false;
+  opts.onCreateLink(sel);
+  return true;
+}
+
+// (old bracket-insert behaviour, kept for reference by tests)
 function toggleWikiLinkInView(view) {
   const { state } = view;
   const { from, to, empty, $from, $to } = state.selection;
@@ -1560,9 +1682,11 @@ function focusEditorNow(ed, where) {
 }
 
 // Plain-text value in, plain-text value out. `apiRef` gets toolbar actions.
-function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, linkExists, onLinkClick, linkVersion, className, style }) {
+function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, linkExists, onLinkClick, linkVersion, className, style,
+  autoLinks, onAutoLinkClick, onCreateLink, onUnlinkAuto }) {
   const optsRef = useRef({});
-  optsRef.current = { linkExists, onLinkClick, onChange, onBlur };
+  optsRef.current = { linkExists, onLinkClick, onChange, onBlur, autoLinks, onAutoLinkClick, onCreateLink, onUnlinkAuto };
+  const autoKey = (autoLinks || []).map(l => `${l.id}:${l.term}:${l.exists ? 1 : 0}`).join("|");
   const lastEmitted = useRef(value || "");
   const [extensions] = useState(() => [
     StarterKit.configure({
@@ -1585,7 +1709,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
       attributes: { class: "rt-editor", spellcheck: "true" },
       handleKeyDown: (view, event) => {
         if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
-          if (optsRef.current.onLinkClick && toggleWikiLinkInView(view)) { event.preventDefault(); return true; }
+          if (optsRef.current.onLinkClick && handleLinkKey(view, optsRef.current)) { event.preventDefault(); return true; }
         }
         return false;
       },
@@ -1611,7 +1735,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
   // Re-draw links when pages are created / renamed
   useEffect(() => {
     if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(wikiKey, true));
-  }, [linkVersion, editor]);
+  }, [linkVersion, autoKey, editor]);
 
   useLayoutEffect(() => {
     if (editor && autoFocus) focusEditorNow(editor, "end");
@@ -1627,7 +1751,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
       bullets: run(c => c.toggleBulletList()),
       numbers: run(c => c.toggleOrderedList()),
       tasks: run(c => c.toggleTaskList()),
-      link: () => { if (!editor || editor.isDestroyed) return false; editor.commands.focus(); return toggleWikiLinkInView(editor.view); },
+      link: () => { if (!editor || editor.isDestroyed) return false; editor.view.focus(); return handleLinkKey(editor.view, optsRef.current); },
       focus: (where) => focusEditorNow(editor, where || "end"),
       selectedText: () => {
         if (!editor || editor.isDestroyed) return "";
@@ -1668,15 +1792,33 @@ function RichToolbar({ apiRef, compact, showLink }) {
       {btn("•", "bullets", "Bulleted list — or type “- ”", { fontSize: 15 })}
       {btn("1.", "numbers", "Numbered list — or type “1. ”")}
       {btn("☐", "tasks", "Checklist — or type “[ ] ”")}
-      {showLink && btn("[[ ]]", "link", "Link / unlink — select text first (⌘K)", { fontSize: 12 })}
+      {showLink && btn("Link", "link", "Link the selected words, or unlink the word under the cursor (⌘K)", { fontSize: 12 })}
     </>
   );
 }
 
 function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAddTodo, onPopOut,
-  linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel }) {
+  linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel,
+  linkCtx, autoLinksFor, onCreateLink, onFollowAuto }) {
   const [text, setText] = useState(entry?.text || "");
   const [title, setTitle] = useState(entry?.title || "");
+  // Which ⌘K links are switched on / off for this page (saved with it)
+  const [prefs, setPrefs] = useState(() => prefsOf(entry));
+  const autoLinks = autoLinksFor ? autoLinksFor(prefs) : [];
+  const createLink = (phrase) => {
+    const link = onCreateLink && onCreateLink(phrase);
+    if (!link) return;
+    setPrefs(p => {
+      const linkOff = (p.linkOff || []).filter(x => x !== link.id);
+      let linkOn = p.linkOn || [];
+      if (!linkApplies(link, { ...linkCtx, linkOn: [], linkOff: [] }) && !linkOn.includes(link.id)) linkOn = [...linkOn, link.id];
+      return { linkOn, linkOff };
+    });
+  };
+  const unlinkAuto = (id) => setPrefs(p => ({
+    linkOn: (p.linkOn || []).filter(x => x !== id),
+    linkOff: (p.linkOff || []).includes(id) ? p.linkOff : [...(p.linkOff || []), id],
+  }));
   const [todoPicker, setTodoPicker] = useState(null);
   const [todoConfirm, setTodoConfirm] = useState(null);
   const apiRef = useRef(null);
@@ -1696,7 +1838,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {onBack && (
-        <button onClick={() => onBack(text, title)} title="Back to the previous page" style={{
+        <button onClick={() => onBack(text, title, prefs)} title="Back to the previous page" style={{
           alignSelf: "flex-start", fontSize: 12, padding: "2px 8px", marginBottom: -4,
           background: "transparent", color: "#185FA5", border: "none", cursor: "pointer",
         }}>← {backLabel || "Back"}</button>
@@ -1708,7 +1850,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
           style={{ ...titleInputStyle, flexBasis: 220 }} />
         <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
           {onPopOut && (
-            <button onClick={() => onPopOut(text, title)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
+            <button onClick={() => onPopOut(text, title, prefs)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
               fontSize: 12, padding: "2px 8px", border: "1px solid #d4d3d0", marginRight: 6,
               background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
               fontFamily: "inherit", lineHeight: 1.3,
@@ -1722,16 +1864,23 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
       </div>
       <RichEditor value={text} onChange={setText} autoFocus apiRef={apiRef}
         linkExists={linkExists} linkVersion={linkVersion}
-        onLinkClick={onFollow ? (t, nw) => onFollow(t, nw, text, title) : undefined}
+        onLinkClick={onFollow ? (t, nw) => onFollow(t, nw, text, title, prefs) : undefined}
+        autoLinks={autoLinks}
+        onAutoLinkClick={onFollowAuto ? (id, nw) => onFollowAuto(id, nw, text, title, prefs) : undefined}
+        onCreateLink={onCreateLink ? createLink : undefined}
+        onUnlinkAuto={unlinkAuto}
         style={{
           padding: "12px 14px", minHeight: "min(52vh, 560px)", maxHeight: "70vh", overflowY: "auto",
           resize: "vertical", borderRadius: 8, border: "1px solid #d4d3d0", background: "#ffffff", cursor: "text",
         }} />
       {onFollow && (
         <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
-          onFollow={(t, nw) => onFollow(t, nw, text, title)}
+          onFollow={(t, nw) => onFollow(t, nw, text, title, prefs)}
           onUnlink={t => setText(unlinkAll(text, t))}
-          onOpenRef={(ref, nw) => onOpenRef(ref, nw, text, title)} />
+          onOpenRef={(ref, nw) => onOpenRef(ref, nw, text, title, prefs)}
+          autoLinks={autoLinks}
+          onFollowAuto={(id, nw) => onFollowAuto && onFollowAuto(id, nw, text, title, prefs)}
+          onUnlinkAuto={unlinkAuto} />
       )}
       {todoPicker && (
         <div style={{ background: "#f8f8f6", borderRadius: 8, padding: "10px 12px" }}>
@@ -1774,7 +1923,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
         )}
         <span style={{ flex: 1 }} />
         <button onClick={onCancel}>Cancel</button>
-        <button onClick={() => { if (text.trim() || title.trim()) onSave(text.trim(), title.trim()); }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
+        <button onClick={() => { if (text.trim() || title.trim()) onSave(text.trim(), title.trim(), prefs); }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
       </div>
     </div>
   );
@@ -1817,12 +1966,14 @@ function defaultPanelSize() {
 }
 
 function FloatingNotePanel({
-  title, subtitle, accent, initialText, initialTitle, initialPos, z,
+  title, subtitle, accent, initialText, initialTitle, initialPrefs, initialPos, z,
   onSave, onClose, onDelete, onFocus, todoCategories, onAddTodo,
   docKey, linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel,
+  linkCtx, autoLinksFor, onCreateLink, onFollowAuto,
 }) {
   const [text, setText] = useState(initialText || "");
   const [pageTitle, setPageTitle] = useState(initialTitle || "");
+  const [prefs, setPrefs] = useState(() => initialPrefs || { linkOn: [], linkOff: [] });
   const [pos, setPos] = useState(initialPos);
   const [size, setSize] = useState(defaultPanelSize);
   const [minimized, setMinimized] = useState(false);
@@ -1831,21 +1982,21 @@ function FloatingNotePanel({
   const [todoConfirm, setTodoConfirm] = useState(null);
   const apiRef = useRef(null);
   // Title + body compared together so either one changing triggers a save
-  const snapshot = (tl, tx) => tl.trim() + "\u0000" + tx.trim();
-  const valRef = useRef({ text, title: pageTitle });
-  const lastSavedRef = useRef(snapshot(initialTitle || "", initialText || ""));
+  const snapshot = (tl, tx, pr) => tl.trim() + "\u0000" + tx.trim() + "\u0000" + JSON.stringify([(pr && pr.linkOn) || [], (pr && pr.linkOff) || []]);
+  const valRef = useRef({ text, title: pageTitle, prefs });
+  const lastSavedRef = useRef(snapshot(initialTitle || "", initialText || "", initialPrefs));
   const timerRef = useRef(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
-  valRef.current = { text, title: pageTitle };
+  valRef.current = { text, title: pageTitle, prefs };
 
   const saveNow = useCallback(() => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
-    const { text: t, title: tl } = valRef.current;
-    const snap = snapshot(tl, t);
+    const { text: t, title: tl, prefs: pr } = valRef.current;
+    const snap = snapshot(tl, t, pr);
     if (snap === lastSavedRef.current) { setStatus(s => (s === "saving" ? "saved" : s)); return; }
     if (!t.trim() && !tl.trim()) return; // never autosave an empty note over real content
-    onSaveRef.current(t, tl);
+    onSaveRef.current(t, tl, pr);
     lastSavedRef.current = snap;
     setStatus("saved");
   }, []);
@@ -1858,12 +2009,13 @@ function FloatingNotePanel({
   const firstDocRef = useRef(true);
   useLayoutEffect(() => {
     if (firstDocRef.current) { firstDocRef.current = false; return; }
-    const t = initialText || "", tl = initialTitle || "";
+    const t = initialText || "", tl = initialTitle || "", pr = initialPrefs || { linkOn: [], linkOff: [] };
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
-    valRef.current = { text: t, title: tl };
-    lastSavedRef.current = snapshot(tl, t);
+    valRef.current = { text: t, title: tl, prefs: pr };
+    lastSavedRef.current = snapshot(tl, t, pr);
     setText(t);
     setPageTitle(tl);
+    setPrefs(pr);
     setStatus("");
     setTodoPicker(null);
     setTimeout(() => apiRef.current?.focus("start"), 0);
@@ -1874,11 +2026,27 @@ function FloatingNotePanel({
 
   // Debounced autosave while typing
   useEffect(() => {
-    if (snapshot(pageTitle, text) === lastSavedRef.current) return;
+    if (snapshot(pageTitle, text, prefs) === lastSavedRef.current) return;
     setStatus("saving");
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(flush, 700);
-  }, [text, pageTitle, flush]);
+  }, [text, pageTitle, prefs, flush]);
+
+  const autoLinks = autoLinksFor ? autoLinksFor(prefs) : [];
+  const createLink = (phrase) => {
+    const link = onCreateLink && onCreateLink(phrase);
+    if (!link) return;
+    setPrefs(p => {
+      const linkOff = (p.linkOff || []).filter(x => x !== link.id);
+      let linkOn = p.linkOn || [];
+      if (!linkApplies(link, { ...linkCtx, linkOn: [], linkOff: [] }) && !linkOn.includes(link.id)) linkOn = [...linkOn, link.id];
+      return { linkOn, linkOff };
+    });
+  };
+  const unlinkAuto = (id) => setPrefs(p => ({
+    linkOn: (p.linkOn || []).filter(x => x !== id),
+    linkOff: (p.linkOff || []).includes(id) ? p.linkOff : [...(p.linkOff || []), id],
+  }));
 
   // Save on tab close / reload as a best effort
   useEffect(() => {
@@ -1992,13 +2160,20 @@ function FloatingNotePanel({
           <RichEditor value={text} onChange={setText} onBlur={flush} autoFocus apiRef={apiRef}
             linkExists={linkExists} linkVersion={linkVersion}
             onLinkClick={onFollow ? (t, nw) => leaveThen(() => onFollow(t, nw)) : undefined}
+            autoLinks={autoLinks}
+            onAutoLinkClick={onFollowAuto ? (id, nw) => leaveThen(() => onFollowAuto(id, nw)) : undefined}
+            onCreateLink={onCreateLink ? createLink : undefined}
+            onUnlinkAuto={unlinkAuto}
             style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px 14px", cursor: "text" }} />
-          {(extractLinks(text).length > 0 || (backlinks && backlinks.length > 0)) && (
+          {(extractLinks(text).length > 0 || findAutoLinks(text, autoLinks).length > 0 || (backlinks && backlinks.length > 0)) && (
             <div style={{ padding: "8px 12px", borderTop: "1px solid #eeede9", flexShrink: 0, maxHeight: 110, overflowY: "auto" }}>
               <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
                 onFollow={(t, nw) => leaveThen(() => onFollow(t, nw))}
                 onUnlink={t => setText(unlinkAll(text, t))}
-                onOpenRef={(ref, nw) => leaveThen(() => onOpenRef(ref, nw))} />
+                onOpenRef={(ref, nw) => leaveThen(() => onOpenRef(ref, nw))}
+                autoLinks={autoLinks}
+                onFollowAuto={(id, nw) => onFollowAuto && leaveThen(() => onFollowAuto(id, nw))}
+                onUnlinkAuto={unlinkAuto} />
             </div>
           )}
           {todoPicker && (
@@ -2038,6 +2213,79 @@ function FloatingNotePanel({
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+// ─── LINKS TAB ───────────────────────────────────────────────────
+function LinksManager({ links, findPage, usage, onRename, onScope, onRemove, onOpenPage, onCreatePage, onOpenRef, getCatColor }) {
+  const [openId, setOpenId] = useState(null);
+  const [confirmId, setConfirmId] = useState(null);
+  const sorted = [...links].sort((a, b) => a.term.localeCompare(b.term, undefined, { sensitivity: "base" }));
+  const meta = (e) => e.metaKey || e.ctrlKey;
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: "#999996", marginBottom: 14, lineHeight: 1.6 }}>
+        Select words in a note and press <b>⌘K</b> to make a link. From then on those words link by themselves —
+        on pages in the same Library category, or everywhere if you set it to <i>Everywhere</i>.
+        Press ⌘K on a linked word (or × on its chip) to stop it linking on one page.
+      </div>
+      {sorted.length === 0 && (
+        <div style={{ fontSize: 13, color: "#999996", padding: "20px 0" }}>No links yet.</div>
+      )}
+      {sorted.map(link => {
+        const page = findPage(link.pageId);
+        const used = usage(link);
+        const cc = link.category ? getCatColor(link.category) : null;
+        return (
+          <div key={link.id} data-link-row={link.term} style={{ borderBottom: "0.5px solid #e4e3df", padding: "10px 0" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <input key={link.term} defaultValue={link.term} aria-label="Linked words"
+                onBlur={e => { if (e.target.value.trim() !== link.term && !onRename(link.id, e.target.value)) e.target.value = link.term; }}
+                onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") { e.currentTarget.value = link.term; e.currentTarget.blur(); } }}
+                style={{ width: 200, fontSize: 14, fontWeight: 600, padding: "4px 8px", border: "1px solid transparent", background: "transparent" }}
+                onFocus={e => { e.currentTarget.style.borderColor = "#d4d3d0"; e.currentTarget.style.background = "#fff"; }}
+                onBlurCapture={e => { e.currentTarget.style.borderColor = "transparent"; e.currentTarget.style.background = "transparent"; }} />
+              <span style={{ color: "#999996", fontSize: 12 }}>→</span>
+              {page ? (
+                <button onClick={e => onOpenPage(page, meta(e))} title="Open the page · ⌘-click: separate window" style={{
+                  fontSize: 13, padding: "3px 10px", background: cc ? cc.bg : "#f2f1ee", color: cc ? cc.text : "#444441", borderColor: "transparent", borderRadius: 12,
+                }}>{entryLabel(page.entry)}{page.category ? <span style={{ opacity: 0.7 }}> · {page.category}</span> : null}</button>
+              ) : (
+                <button onClick={() => onCreatePage(link.id)} title="Create the page now" style={{
+                  fontSize: 12, padding: "3px 10px", color: "#666663", border: "1px dashed #b4b2a9", borderRadius: 12, background: "transparent",
+                }}>+ create page{link.category ? ` in ${link.category}` : ""}</button>
+              )}
+              <span style={{ flex: 1 }} />
+              <select value={link.scope} onChange={e => onScope(link.id, e.target.value)} aria-label="Where this link works" style={{ fontSize: 12 }}>
+                <option value="category">{link.category ? `Only in ${link.category}` : "Only where I linked it"}</option>
+                <option value="universal">Everywhere</option>
+              </select>
+              <button onClick={() => setOpenId(openId === link.id ? null : link.id)} style={{ fontSize: 12, padding: "3px 8px", color: "#666663" }}>
+                Used on {used.length} page{used.length === 1 ? "" : "s"} {openId === link.id ? "▴" : "▾"}
+              </button>
+              {confirmId === link.id ? (
+                <>
+                  <button onClick={() => { onRemove(link.id); setConfirmId(null); }} style={{ fontSize: 12, padding: "3px 8px", color: "#A32D2D", borderColor: "#F09595" }}>Remove link</button>
+                  <button onClick={() => setConfirmId(null)} style={{ fontSize: 12, padding: "3px 8px" }}>Keep</button>
+                </>
+              ) : (
+                <button onClick={() => setConfirmId(link.id)} title="Stop linking these words everywhere (your text and the page stay)" style={{ fontSize: 12, padding: "3px 8px", color: "#999996" }}>Remove</button>
+              )}
+            </div>
+            {openId === link.id && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "8px 0 2px 8px" }}>
+                {used.length === 0 && <span style={{ fontSize: 12, color: "#999996" }}>Not used on any page right now.</span>}
+                {used.map(r => (
+                  <button key={r.kind + r.entry.id} onClick={e => onOpenRef(r, meta(e))} style={{ fontSize: 12, padding: "2px 9px", borderRadius: 12, background: "#f8f8f6" }}>
+                    {entryLabel(r.entry)} <span style={{ color: "#999996" }}>· {r.kind === "note" ? `${r.category} (notes)` : r.category}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -2643,18 +2891,18 @@ export default function Planner() {
   // ─── NOTES CRUD ───
   const getWeekNotes = () => (data.notes || {})[viewingMonday] || {};
 
-  const addNoteEntry = (category, text, title) => {
+  const addNoteEntry = (category, text, title, prefs) => {
     const notes = JSON.parse(JSON.stringify(data.notes || {}));
     if (!notes[viewingMonday]) notes[viewingMonday] = {};
     if (!notes[viewingMonday][category]) notes[viewingMonday][category] = [];
     const now = Date.now();
-    notes[viewingMonday][category].push(withTitle({ id: uid(), text, createdAt: now, updatedAt: now }, title));
+    notes[viewingMonday][category].push(withLinkPrefs(withTitle({ id: uid(), text, createdAt: now, updatedAt: now }, title), prefs));
     persist({ ...data, notes });
     setModal(null);
   };
 
-  const editNoteEntry = (category, entryId, text, title, weekKey) => {
-    savePanel({ kind: "note", category, weekKey: weekKey || viewingMonday, entryId }, text, title);
+  const editNoteEntry = (category, entryId, text, title, weekKey, prefs) => {
+    savePanel({ kind: "note", category, weekKey: weekKey || viewingMonday, entryId }, text, title, prefs);
     setModal(null);
   };
 
@@ -2691,17 +2939,17 @@ export default function Planner() {
   // ─── LIBRARY CRUD ───
   const libraryCategories = data.libraryCategories || DEFAULT_LIBRARY_CATEGORIES;
 
-  const addLibraryEntry = (category, text, title) => {
+  const addLibraryEntry = (category, text, title, prefs) => {
     const library = JSON.parse(JSON.stringify(data.library || {}));
     if (!library[category]) library[category] = [];
     const now = Date.now();
-    library[category].push(withTitle({ id: uid(), text, createdAt: now, updatedAt: now }, title));
+    library[category].push(withLinkPrefs(withTitle({ id: uid(), text, createdAt: now, updatedAt: now }, title), prefs));
     persist({ ...data, library });
     setModal(null);
   };
 
-  const editLibraryEntry = (category, entryId, text, title) => {
-    savePanel({ kind: "library", category, weekKey: null, entryId }, text, title);
+  const editLibraryEntry = (category, entryId, text, title, prefs) => {
+    savePanel({ kind: "library", category, weekKey: null, entryId }, text, title, prefs);
     setModal(null);
   };
 
@@ -2710,7 +2958,7 @@ export default function Planner() {
     const catEntries = library[category];
     if (!catEntries) return;
     library[category] = catEntries.filter(e => e.id !== entryId);
-    persist({ ...data, library });
+    persist(dropLinksToPage({ ...data, library }, entryId));
     setModal(null);
   };
 
@@ -2723,7 +2971,7 @@ export default function Planner() {
     setFloatingNotes(list => list.map(p => (p.pid === pid ? { ...p, z } : p)));
   };
 
-  const openFloating = ({ kind, category, weekKey, entry, text, title }) => {
+  const openFloating = ({ kind, category, weekKey, entry, text, title, prefs }) => {
     const existing = entry && findPanelFor(kind, entry.id);
     if (existing) { focusPanel(existing.pid); setModal(null); return; }
     zCounterRef.current += 1;
@@ -2741,19 +2989,21 @@ export default function Planner() {
       isNew: !entry,
       initialText: text ?? entry?.text ?? "",
       initialTitle: title ?? entry?.title ?? "",
+      initialPrefs: prefs ?? prefsOf(entry),
       initialPos,
       z: zCounterRef.current,
     };
     setFloatingNotes(list => [...list, panel]);
     setModal(null);
     // A popped-out new note that already has text is saved right away
-    if (panel.isNew && (panel.initialText.trim() || panel.initialTitle.trim())) savePanel(panel, panel.initialText, panel.initialTitle);
+    if (panel.isNew && (panel.initialText.trim() || panel.initialTitle.trim())) savePanel(panel, panel.initialText, panel.initialTitle, panel.initialPrefs);
+    else if (!panel.isNew && prefs) savePanel(panel, panel.initialText, panel.initialTitle, prefs);
   };
 
   const closePanel = (pid) => setFloatingNotes(list => list.filter(p => p.pid !== pid));
 
   // Upsert: update the entry if it exists, otherwise create it with the panel's id.
-  const savePanel = (panel, rawText, rawTitle) => {
+  const savePanel = (panel, rawText, rawTitle, prefs) => {
     const text = (rawText || "").trim();
     const title = (rawTitle || "").trim();
     if (!text && !title) return;
@@ -2765,10 +3015,10 @@ export default function Planner() {
         const list = notes[panel.weekKey][panel.category] || (notes[panel.weekKey][panel.category] = []);
         const idx = list.findIndex(e => e.id === panel.entryId);
         if (idx >= 0) {
-          if (list[idx].text === text && (list[idx].title || "") === title) return null;
-          list[idx] = withTitle({ ...list[idx], text, updatedAt: now }, title);
+          if (list[idx].text === text && (list[idx].title || "") === title && samePrefs(list[idx], prefs)) return null;
+          list[idx] = withLinkPrefs(withTitle({ ...list[idx], text, updatedAt: now }, title), prefs);
         } else {
-          list.push(withTitle({ id: panel.entryId, text, createdAt: now, updatedAt: now }, title));
+          list.push(withLinkPrefs(withTitle({ id: panel.entryId, text, createdAt: now, updatedAt: now }, title), prefs));
         }
         return { ...d, notes };
       }
@@ -2776,14 +3026,14 @@ export default function Planner() {
       const list = library[panel.category] || (library[panel.category] = []);
       const idx = list.findIndex(e => e.id === panel.entryId);
       if (idx >= 0) {
-        if (list[idx].text === text && (list[idx].title || "") === title) return null;
+        if (list[idx].text === text && (list[idx].title || "") === title && samePrefs(list[idx], prefs)) return null;
         const oldTitle = list[idx].title || "";
-        list[idx] = withTitle({ ...list[idx], text, updatedAt: now }, title);
+        list[idx] = withLinkPrefs(withTitle({ ...list[idx], text, updatedAt: now }, title), prefs);
         if (oldTitle && title && normTitle(oldTitle) !== normTitle(title)) {
           return renameLinks({ ...d, library }, oldTitle, title, panel.entryId);
         }
       } else {
-        list.push(withTitle({ id: panel.entryId, text, createdAt: now, updatedAt: now }, title));
+        list.push(withLinkPrefs(withTitle({ id: panel.entryId, text, createdAt: now, updatedAt: now }, title), prefs));
       }
       return { ...d, library };
     });
@@ -2801,7 +3051,7 @@ export default function Planner() {
       const library = JSON.parse(JSON.stringify(d.library || {}));
       if (!library[panel.category]) return null;
       library[panel.category] = library[panel.category].filter(e => e.id !== panel.entryId);
-      return { ...d, library };
+      return dropLinksToPage({ ...d, library }, panel.entryId);
     });
     closePanel(panel.pid);
   };
@@ -2844,18 +3094,92 @@ export default function Planner() {
     return null;
   };
   const pageExists = (t) => !!findLibraryPage(data, t);
-  const linkVersion = Object.values(data.library || {}).map(list => list.map(e => normTitle(e.title)).join("|")).join("||");
+  const linkRegistry = data.links || [];
+  const findPageById = (d, id) => {
+    if (!id) return null;
+    for (const [c, list] of Object.entries(d.library || {})) {
+      const e = (list || []).find(x => x.id === id);
+      if (e) return { category: c, entry: e };
+    }
+    return null;
+  };
+  const linkVersion = Object.values(data.library || {}).map(list => list.map(e => normTitle(e.title)).join("|")).join("||")
+    + "#" + linkRegistry.map(l => `${l.id}:${l.term}:${l.scope}:${l.category}:${l.pageId}`).join("|");
 
-  // Every Library page / note whose text links to this title
-  const getBacklinks = (title, selfId) => {
-    if (!normTitle(title)) return [];
+  // The ⌘K links that apply to an entry, each marked with whether its page exists
+  const activeLinksFor = (ctx) => linkRegistry
+    .filter(l => linkApplies(l, ctx))
+    .map(l => ({ ...l, exists: !!findPageById(data, l.pageId) }));
+
+  // ⌘K on some words: reuse a link with the same words, else make one —
+  // pointing at a page with that title if there is one, or a page to be
+  // created the first time the link is clicked.
+  const createLink = (phrase, ctx) => {
+    const d = dataRef.current || data;
+    const existing = (d.links || []).find(l => normTitle(l.term) === normTitle(phrase));
+    if (existing) return existing;
+    const page = findLibraryPage(d, phrase, ctx.kind === "library" ? ctx.category : null);
+    const link = {
+      id: uid(), term: phrase.trim(),
+      pageId: page ? page.entry.id : null,
+      category: page ? page.category : (ctx.kind === "library" ? ctx.category : null),
+      scope: "category", createdAt: Date.now(),
+    };
+    persistUpdate(dd => ({ ...dd, links: [...(dd.links || []), link] }));
+    return link;
+  };
+  const updateLink = (id, changes) => persistUpdate(d => ({ ...d, links: (d.links || []).map(l => (l.id === id ? { ...l, ...changes } : l)) }));
+  const removeLink = (id) => persistUpdate(d => {
+    const strip = (e) => {
+      if (!(e.linkOn || []).includes(id) && !(e.linkOff || []).includes(id)) return e;
+      return withLinkPrefs(e, { linkOn: (e.linkOn || []).filter(x => x !== id), linkOff: (e.linkOff || []).filter(x => x !== id) });
+    };
+    const library = {};
+    Object.entries(d.library || {}).forEach(([c, list]) => { library[c] = (list || []).map(strip); });
+    const notes = {};
+    Object.entries(d.notes || {}).forEach(([wk, cats]) => {
+      notes[wk] = {};
+      Object.entries(cats || {}).forEach(([c, list]) => { notes[wk][c] = (list || []).map(strip); });
+    });
+    return { ...d, links: (d.links || []).filter(l => l.id !== id), library, notes };
+  });
+
+  // Follow a ⌘K link: open its page, creating it on first use
+  const followLinkById = (id, { from, newWindow, panelPid, history }) => {
+    const d = dataRef.current || data;
+    const link = (d.links || []).find(l => l.id === id);
+    if (!link) return;
+    const page = findPageById(d, link.pageId);
+    if (page) {
+      setModal(null);
+      openRef({ kind: "library", category: page.category, weekKey: null, entry: page.entry }, { newWindow, panelPid, from, history });
+      return;
+    }
+    followLink({ title: link.term, from, newWindow, panelPid, history, chosenCategory: link.category || undefined, linkId: id });
+  };
+
+  // Every entry a ⌘K link actually appears in
+  const allEntryRefs = () => {
     const out = [];
-    const test = (txt) => linkRegexFor(title).test(txt || "");
+    libraryCategories.forEach(c => ((data.library || {})[c] || []).forEach(e => out.push({ kind: "library", category: c, weekKey: null, entry: e })));
+    Object.keys(data.notes || {}).sort().reverse().forEach(wk => noteCategories.forEach(c => ((data.notes[wk] || {})[c] || []).forEach(e => out.push({ kind: "note", category: c, weekKey: wk, entry: e }))));
+    return out;
+  };
+  const ctxOfRef = (r) => ({ kind: r.kind, category: r.category, entryId: r.entry.id, ...prefsOf(r.entry) });
+  const linkUsage = (link) => allEntryRefs().filter(r => linkApplies(link, ctxOfRef(r)) && findAutoLinks(r.entry.text, [link]).length > 0);
+
+  // Every Library page / note whose text links here — by [[title]] or a ⌘K link
+  const getBacklinks = (title, selfId) => {
+    const toMe = selfId ? linkRegistry.filter(l => l.pageId === selfId) : [];
+    if (!normTitle(title) && !toMe.length) return [];
+    const out = [];
+    const viaAuto = (r) => toMe.some(l => linkApplies(l, ctxOfRef(r)) && findAutoLinks(r.entry.text, [l]).length > 0);
+    const test = (txt, r) => (normTitle(title) && linkRegexFor(title).test(txt || "")) || viaAuto(r);
     libraryCategories.forEach(c => ((data.library || {})[c] || []).forEach(e => {
-      if (e.id !== selfId && test(e.text)) out.push({ kind: "library", category: c, weekKey: null, entry: e });
+      if (e.id !== selfId && test(e.text, { kind: "library", category: c, entry: e })) out.push({ kind: "library", category: c, weekKey: null, entry: e });
     }));
     Object.keys(data.notes || {}).sort().reverse().forEach(wk => noteCategories.forEach(c => ((data.notes[wk] || {})[c] || []).forEach(e => {
-      if (e.id !== selfId && test(e.text)) out.push({ kind: "note", category: c, weekKey: wk, entry: e });
+      if (e.id !== selfId && test(e.text, { kind: "note", category: c, entry: e })) out.push({ kind: "note", category: c, weekKey: wk, entry: e });
     })));
     return out;
   };
@@ -2873,6 +3197,7 @@ export default function Planner() {
       ...p, kind: ref.kind, category: ref.category, weekKey: ref.kind === "note" ? ref.weekKey : null,
       entryId: ref.entry.id, isNew: false,
       initialText: ref.entry.text || "", initialTitle: ref.entry.title || "",
+      initialPrefs: prefsOf(ref.entry),
       history,
     } : p)));
   };
@@ -2893,12 +3218,12 @@ export default function Planner() {
 
   // Follow [[title]]. Missing pages are created in the same Library category
   // when linking from a Library page; from a note, you pick the category.
-  const followLink = ({ title, from, newWindow, panelPid, history, chosenCategory }) => {
+  const followLink = ({ title, from, newWindow, panelPid, history, chosenCategory, linkId }) => {
     const d = dataRef.current || data;
     let target = findLibraryPage(d, title, from?.kind === "library" ? from.category : null);
     if (!target) {
       const cat = chosenCategory || (from?.kind === "library" ? from.category : null);
-      if (!cat) { setModal({ type: "createPage", title, args: { title, from, newWindow, panelPid, history } }); return; }
+      if (!cat) { setModal({ type: "createPage", title, args: { title, from, newWindow, panelPid, history, linkId } }); return; }
       const now = Date.now();
       const entry = { id: uid(), title: title.trim(), text: "", createdAt: now, updatedAt: now };
       persistUpdate(dd => {
@@ -2908,6 +3233,7 @@ export default function Planner() {
       });
       target = { category: cat, entry };
     }
+    if (linkId) updateLink(linkId, { pageId: target.entry.id, category: target.category });
     setModal(null);
     openRef({ kind: "library", category: target.category, weekKey: null, entry: target.entry }, { newWindow, panelPid, from, history });
   };
@@ -2927,24 +3253,113 @@ export default function Planner() {
   };
 
   // The modal editor saves its current page (if it has anything) before leaving it
-  const leaveModal = (m, text, title) => {
+  const leaveModal = (m, text, title, prefs) => {
     const kind = m.type === "addNote" || m.type === "editNote" ? "note" : "library";
     const src = { kind, category: m.category, weekKey: kind === "note" ? (m.weekKey || viewingMonday) : null, entryId: m.entry?.id || uid() };
     if (!(text || "").trim() && !(title || "").trim()) return null;
-    savePanel(src, text, title);
+    savePanel(src, text, title, prefs);
     return src;
+  };
+  const modalCtx = (m) => {
+    const kind = m.type === "addNote" || m.type === "editNote" ? "note" : "library";
+    return { kind, category: m.category, entryId: m.entry?.id || null };
   };
   const modalLinkProps = (m) => ({
     linkExists: pageExists,
     linkVersion,
     backlinks: m.entry ? getBacklinks(m.entry.title, m.entry.id) : [],
-    onFollow: (t, nw, text, title) => followLink({ title: t, from: leaveModal(m, text, title), newWindow: nw, history: m.history || [] }),
-    onOpenRef: (ref, nw, text, title) => openRef(ref, { newWindow: nw, from: leaveModal(m, text, title), history: m.history || [] }),
-    onBack: m.history && m.history.length ? (text, title) => { leaveModal(m, text, title); goBack({ history: m.history }); } : undefined,
+    onFollow: (t, nw, text, title, prefs) => followLink({ title: t, from: leaveModal(m, text, title, prefs), newWindow: nw, history: m.history || [] }),
+    onOpenRef: (ref, nw, text, title, prefs) => openRef(ref, { newWindow: nw, from: leaveModal(m, text, title, prefs), history: m.history || [] }),
+    onBack: m.history && m.history.length ? (text, title, prefs) => { leaveModal(m, text, title, prefs); goBack({ history: m.history }); } : undefined,
+    linkCtx: modalCtx(m),
+    autoLinksFor: (prefs) => activeLinksFor({ ...modalCtx(m), ...prefs }),
+    onCreateLink: (phrase) => createLink(phrase, modalCtx(m)),
+    onFollowAuto: (id, nw, text, title, prefs) => followLinkById(id, { from: leaveModal(m, text, title, prefs), newWindow: nw, history: m.history || [] }),
     backLabel: backLabelFor(m.history),
   });
   const cardLink = (kind, category, weekKey, entry) => (t, nw) =>
     followLink({ title: t, from: { kind, category, weekKey, entryId: entry.id }, newWindow: nw, history: [] });
+  // ─── NOTE / PAGE CARDS ───
+  // Each card can be collapsed to just its title. Notes start open; Library
+  // pages start collapsed. The choice is remembered per card.
+  const isEntryCollapsed = (kind, entry) => entry.collapsed ?? (kind === "library");
+  const setEntryCollapsed = (kind, category, weekKey, entryId, value) => persistUpdate(d => {
+    if (kind === "note") {
+      const list = d.notes?.[weekKey]?.[category];
+      if (!list) return null;
+      return { ...d, notes: { ...d.notes, [weekKey]: { ...d.notes[weekKey], [category]: list.map(e => (e.id === entryId ? { ...e, collapsed: value } : e)) } } };
+    }
+    const list = d.library?.[category];
+    if (!list) return null;
+    return { ...d, library: { ...d.library, [category]: list.map(e => (e.id === entryId ? { ...e, collapsed: value } : e)) } };
+  });
+  const renderEntryCard = (kind, cat, weekKey, entry, cc) => {
+    const collapsed = isEntryCollapsed(kind, entry);
+    const label = entry.title || entryLabel(entry);
+    return (
+      <div key={entry.id} data-entry-id={entry.id} data-collapsed={collapsed ? "1" : "0"} style={{
+        position: "relative",
+        padding: collapsed ? "7px 14px 7px 30px" : "10px 14px 10px 30px", marginBottom: collapsed ? 6 : 8,
+        background: cc.bg, borderRadius: 8,
+        borderLeft: `3px solid ${cc.text}`,
+        cursor: "pointer",
+        outline: isHighlighted(entry.id) ? "2px solid #E8B931" : "2px solid transparent",
+        outlineOffset: 2,
+        transition: "box-shadow 0.15s, outline-color 0.6s",
+      }}
+        onClick={() => openEntry(kind, cat, entry)}
+        onMouseEnter={e => e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.08)"}
+        onMouseLeave={e => e.currentTarget.style.boxShadow = "none"}
+      >
+        <button
+          onClick={e => { e.stopPropagation(); setEntryCollapsed(kind, cat, weekKey, entry.id, !collapsed); }}
+          title={collapsed ? "Show this note" : "Collapse to the title"}
+          aria-label={collapsed ? "Expand" : "Collapse"}
+          style={{
+            position: "absolute", left: 6, top: collapsed ? 6 : 9, width: 20, height: 20, padding: 0,
+            border: "none", background: "transparent", color: cc.text, fontSize: 11, lineHeight: "20px",
+            cursor: "pointer", borderRadius: 4, opacity: 0.75,
+          }}>{collapsed ? "▶" : "▼"}</button>
+        {collapsed ? (
+          <div style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0 }}>
+            <span style={{
+              fontSize: 14, fontWeight: entry.title ? 600 : 400, color: entry.title ? "#1a1a1a" : "#444441",
+              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "0 1 auto", minWidth: 0,
+            }}>{label}</span>
+            <span style={{ fontSize: 11, color: cc.text, opacity: 0.7, whiteSpace: "nowrap", marginLeft: "auto" }}>
+              {formatNoteTimestamp(entry.createdAt)}
+              {findPanelFor(kind, entry.id) && <span style={{ marginLeft: 8, fontWeight: 600 }}>⧉</span>}
+            </span>
+          </div>
+        ) : (
+          <>
+            {entry.title && (
+              <div style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}>{entry.title}</div>
+            )}
+            {entry.text && (
+              <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
+                <FormattedText onLink={cardLink(kind, cat, weekKey, entry)} linkExists={pageExists} {...cardAutoProps(kind, cat, weekKey, entry)}>{entry.text}</FormattedText>
+              </div>
+            )}
+            <div style={{ fontSize: 11, color: cc.text, marginTop: 6, opacity: 0.7 }}>
+              {formatNoteTimestamp(entry.createdAt)}
+              {entry.updatedAt && entry.updatedAt !== entry.createdAt && (
+                <span style={{ marginLeft: 8 }}>(edited {formatNoteTimestamp(entry.updatedAt)})</span>
+              )}
+              {findPanelFor(kind, entry.id) && (
+                <span style={{ marginLeft: 8, fontWeight: 600 }}>⧉ open in panel</span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const cardAutoProps = (kind, category, weekKey, entry) => ({
+    autoLinks: activeLinksFor({ kind, category, entryId: entry.id, ...prefsOf(entry) }),
+    onAutoLink: (id, nw) => followLinkById(id, { from: { kind, category, weekKey, entryId: entry.id }, newWindow: nw, history: [] }),
+  });
 
   // ─── SEARCH NAVIGATION ───
   // Categories this one is nested under (nearest parent first)
@@ -2992,6 +3407,8 @@ export default function Planner() {
         next.collapsed = collapsed;
       } else if (r.kind === "note") {
         next.activeTab = "notes";
+        const wkNotes = d.notes?.[r.week]?.[r.key];
+        if (wkNotes) next.notes = { ...d.notes, [r.week]: { ...d.notes[r.week], [r.key]: wkNotes.map(e => (e.id === r.id ? { ...e, collapsed: false } : e)) } };
         next.noteCollapsed = { ...(d.noteCollapsed || {}), [r.key]: false };
         const cats = d.noteCategories || DEFAULT_NOTE_CATEGORIES;
         const idx = cats.indexOf(r.key);
@@ -3002,6 +3419,8 @@ export default function Planner() {
         }
       } else if (r.kind === "library") {
         next.activeTab = "library";
+        const libList = d.library?.[r.key];
+        if (libList) next.library = { ...d.library, [r.key]: libList.map(e => (e.id === r.id ? { ...e, collapsed: false } : e)) };
         next.libraryCollapsed = { ...(d.libraryCollapsed || {}), [r.key]: false };
         const cats = d.libraryCategories || DEFAULT_LIBRARY_CATEGORIES;
         const idx = cats.indexOf(r.key);
@@ -3669,10 +4088,11 @@ export default function Planner() {
           { key: "todo", label: "To-Do" },
           { key: "notes", label: "Notes" },
           { key: "library", label: "Library" },
+          { key: "links", label: "Links" },
         ].map(tab => (
           <button key={tab.key} onClick={() => setActiveTab(tab.key)} style={{
             fontSize: 14, fontWeight: activeTab === tab.key ? 600 : 400,
-            padding: "8px 20px",
+            padding: isMobile ? "8px 10px" : "8px 20px",
             background: "transparent",
             color: activeTab === tab.key ? "#185FA5" : "#999996",
             border: "none",
@@ -3685,6 +4105,29 @@ export default function Planner() {
           }}>{tab.label}</button>
         ))}
       </div>
+
+      {/* ═══ LINKS TAB ═══ */}
+      {activeTab === "links" && (
+        <LinksManager
+          links={linkRegistry}
+          libraryCategories={libraryCategories}
+          findPage={(id) => findPageById(data, id)}
+          usage={linkUsage}
+          onRename={(id, term) => {
+            const t = term.trim();
+            if (!t) return false;
+            if (linkRegistry.some(l => l.id !== id && normTitle(l.term) === normTitle(t))) return false;
+            updateLink(id, { term: t });
+            return true;
+          }}
+          onScope={(id, scope) => updateLink(id, { scope })}
+          onRemove={removeLink}
+          onOpenPage={(page, nw) => openRef({ kind: "library", category: page.category, weekKey: null, entry: page.entry }, { newWindow: nw })}
+          onCreatePage={(id) => followLinkById(id, { history: [] })}
+          onOpenRef={(r, nw) => openRef(r, { newWindow: nw })}
+          getCatColor={(c) => getNoteCatColor(c, libraryCategories)}
+        />
+      )}
 
       {/* ═══ TO-DO TAB ═══ */}
       {activeTab === "todo" && (
@@ -3982,7 +4425,8 @@ export default function Planner() {
             return noteCategories.map((cat, catIdx) => {
             if (hiddenCats.has(cat)) return null;
             const weekNotes = getWeekNotes();
-            const entries = weekNotes[cat] || [];
+            // newest first
+            const entries = [...(weekNotes[cat] || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
             const cc = getNoteCatColor(cat, noteCategories);
             const isCollapsed = (data.noteCollapsed || {})[cat];
             const indent = (data.noteIndents || {})[cat] || 0;
@@ -4012,39 +4456,7 @@ export default function Planner() {
                         no entries this week
                       </div>
                     )}
-                    {entries.map(entry => (
-                      <div key={entry.id} data-entry-id={entry.id} style={{
-                        padding: "10px 14px", marginBottom: 8,
-                        background: cc.bg, borderRadius: 8,
-                        borderLeft: `3px solid ${cc.text}`,
-                        cursor: "pointer",
-                        outline: isHighlighted(entry.id) ? "2px solid #E8B931" : "2px solid transparent",
-                        outlineOffset: 2,
-                        transition: "box-shadow 0.15s, outline-color 0.6s",
-                      }}
-                        onClick={() => openEntry("note", cat, entry)}
-                        onMouseEnter={e => e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.08)"}
-                        onMouseLeave={e => e.currentTarget.style.boxShadow = "none"}
-                      >
-                        {entry.title && (
-                          <div style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}>{entry.title}</div>
-                        )}
-                        {entry.text && (
-                          <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
-                            <FormattedText onLink={cardLink("note", cat, viewingMonday, entry)} linkExists={pageExists}>{entry.text}</FormattedText>
-                          </div>
-                        )}
-                        <div style={{ fontSize: 11, color: cc.text, marginTop: 6, opacity: 0.7 }}>
-                          {formatNoteTimestamp(entry.createdAt)}
-                          {entry.updatedAt && entry.updatedAt !== entry.createdAt && (
-                            <span style={{ marginLeft: 8 }}>(edited {formatNoteTimestamp(entry.updatedAt)})</span>
-                          )}
-                          {findPanelFor("note", entry.id) && (
-                            <span style={{ marginLeft: 8, fontWeight: 600 }}>⧉ open in panel</span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                    {entries.map(entry => renderEntryCard("note", cat, viewingMonday, entry, cc))}
                   </div>
                 )}
               </div>
@@ -4105,39 +4517,7 @@ export default function Planner() {
                     {entries.length === 0 && (
                       <div style={{ fontSize: 12, color: "#999996", paddingLeft: 8, fontStyle: "italic" }}>no entries</div>
                     )}
-                    {entries.map(entry => (
-                      <div key={entry.id} data-entry-id={entry.id} style={{
-                        padding: "10px 14px", marginBottom: 8,
-                        background: cc.bg, borderRadius: 8,
-                        borderLeft: `3px solid ${cc.text}`,
-                        cursor: "pointer",
-                        outline: isHighlighted(entry.id) ? "2px solid #E8B931" : "2px solid transparent",
-                        outlineOffset: 2,
-                        transition: "box-shadow 0.15s, outline-color 0.6s",
-                      }}
-                        onClick={() => openEntry("library", cat, entry)}
-                        onMouseEnter={e => e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.08)"}
-                        onMouseLeave={e => e.currentTarget.style.boxShadow = "none"}
-                      >
-                        {entry.title && (
-                          <div style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}>{entry.title}</div>
-                        )}
-                        {entry.text && (
-                          <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
-                            <FormattedText onLink={cardLink("library", cat, null, entry)} linkExists={pageExists}>{entry.text}</FormattedText>
-                          </div>
-                        )}
-                        <div style={{ fontSize: 11, color: cc.text, marginTop: 6, opacity: 0.7 }}>
-                          {formatNoteTimestamp(entry.createdAt)}
-                          {entry.updatedAt && entry.updatedAt !== entry.createdAt && (
-                            <span style={{ marginLeft: 8 }}>(edited {formatNoteTimestamp(entry.updatedAt)})</span>
-                          )}
-                          {findPanelFor("library", entry.id) && (
-                            <span style={{ marginLeft: 8, fontWeight: 600 }}>⧉ open in panel</span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                    {entries.map(entry => renderEntryCard("library", cat, null, entry, cc))}
                   </div>
                 )}
               </div>
@@ -4326,9 +4706,9 @@ export default function Planner() {
         <Modal wide onClose={() => setModal(null)}>
           <NoteEntryForm
             {...modalLinkProps(modal)}
-            onSave={(text, title) => addNoteEntry(modal.category, text, title)}
+            onSave={(text, title, prefs) => addNoteEntry(modal.category, text, title, prefs)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "note", category: modal.category, weekKey: viewingMonday, entry: null, text, title })}
+            onPopOut={isMobile ? undefined : (text, title, prefs) => openFloating({ kind: "note", category: modal.category, weekKey: viewingMonday, entry: null, text, title, prefs })}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
               ...flatCategories.map(c => ({ name: c, label: c, section: "flat", ...getCatColor(c, flatCategories) })),
@@ -4349,9 +4729,9 @@ export default function Planner() {
             key={modal.entry.id}
             entry={modal.entry}
             {...modalLinkProps(modal)}
-            onSave={(text, title) => editNoteEntry(modal.category, modal.entry.id, text, title, modal.weekKey)}
+            onSave={(text, title, prefs) => editNoteEntry(modal.category, modal.entry.id, text, title, modal.weekKey, prefs)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "note", category: modal.category, weekKey: modal.weekKey || viewingMonday, entry: modal.entry, text, title })}
+            onPopOut={isMobile ? undefined : (text, title, prefs) => openFloating({ kind: "note", category: modal.category, weekKey: modal.weekKey || viewingMonday, entry: modal.entry, text, title, prefs })}
             onDelete={() => deleteNoteEntry(modal.category, modal.entry.id, modal.weekKey)}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
@@ -4385,9 +4765,9 @@ export default function Planner() {
         <Modal wide onClose={() => setModal(null)}>
           <NoteEntryForm
             {...modalLinkProps(modal)}
-            onSave={(text, title) => addLibraryEntry(modal.category, text, title)}
+            onSave={(text, title, prefs) => addLibraryEntry(modal.category, text, title, prefs)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "library", category: modal.category, entry: null, text, title })}
+            onPopOut={isMobile ? undefined : (text, title, prefs) => openFloating({ kind: "library", category: modal.category, entry: null, text, title, prefs })}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
               ...flatCategories.map(c => ({ name: c, label: c, section: "flat", ...getCatColor(c, flatCategories) })),
@@ -4408,9 +4788,9 @@ export default function Planner() {
             key={modal.entry.id}
             entry={modal.entry}
             {...modalLinkProps(modal)}
-            onSave={(text, title) => editLibraryEntry(modal.category, modal.entry.id, text, title)}
+            onSave={(text, title, prefs) => editLibraryEntry(modal.category, modal.entry.id, text, title, prefs)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "library", category: modal.category, entry: modal.entry, text, title })}
+            onPopOut={isMobile ? undefined : (text, title, prefs) => openFloating({ kind: "library", category: modal.category, entry: modal.entry, text, title, prefs })}
             onDelete={() => deleteLibraryEntry(modal.category, modal.entry.id)}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
@@ -4473,6 +4853,7 @@ export default function Planner() {
             accent={accent}
             initialText={p.initialText}
             initialTitle={p.initialTitle}
+            initialPrefs={p.initialPrefs}
             initialPos={p.initialPos}
             docKey={p.kind + ":" + p.entryId}
             linkExists={pageExists}
@@ -4490,7 +4871,14 @@ export default function Planner() {
             backLabel={backLabelFor(p.history)}
             z={p.z}
             onFocus={() => { if (p.z !== zCounterRef.current) focusPanel(p.pid); }}
-            onSave={(text, title) => savePanel(p, text, title)}
+            onSave={(text, title, prefs) => savePanel(p, text, title, prefs)}
+            linkCtx={{ kind: p.kind, category: p.category, entryId: p.entryId }}
+            autoLinksFor={(prefs) => activeLinksFor({ kind: p.kind, category: p.category, entryId: p.entryId, ...prefs })}
+            onCreateLink={(phrase) => createLink(phrase, { kind: p.kind, category: p.category })}
+            onFollowAuto={(id, nw) => followLinkById(id, {
+              newWindow: nw, panelPid: nw ? null : p.pid, history: p.history || [],
+              from: lookupEntry(p) ? { kind: p.kind, category: p.category, weekKey: p.weekKey, entryId: p.entryId } : null,
+            })}
             onClose={() => closePanel(p.pid)}
             onDelete={p.isNew && !((p.kind === "note" ? (data.notes?.[p.weekKey]?.[p.category] || []) : (data.library?.[p.category] || [])).some(e => e.id === p.entryId))
               ? undefined
