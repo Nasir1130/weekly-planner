@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { loadPlannerData, savePlannerData } from '../lib/supabase';
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -441,7 +441,7 @@ const sampleData = defaultData;
 
 // ─── SHARED COMPONENTS ───────────────────────────────────────────
 
-function Modal({ children, onClose }) {
+function Modal({ children, onClose, wide }) {
   const backdropRef = useRef(null);
   const handleMouseDown = (e) => {
     // Only close if the click started directly on the backdrop
@@ -457,7 +457,7 @@ function Modal({ children, onClose }) {
         background: "#f5f5f4",
         border: "1px solid #b4b2a9",
         borderRadius: "12px",
-        padding: "1.5rem", width: "100%", maxWidth: 640,
+        padding: "1.5rem", width: "100%", maxWidth: wide ? 980 : 640,
         boxShadow: "0 8px 40px rgba(0,0,0,0.3)",
         position: "relative", zIndex: 1001,
         maxHeight: "90vh", overflowY: "auto",
@@ -543,7 +543,99 @@ function Linkify({ children, style }) {
   );
 }
 
-function FormattedText({ children }) {
+// ─── WIKI LINKS ──────────────────────────────────────────────────
+// A link is written [[Page Title]]. Pages are matched by title (case- and
+// spacing-insensitive) among Library entries.
+const WIKI_RE = /\[\[([^\[\]\n]+?)\]\]/g;
+const normTitle = (s) => (s || "").trim().replace(/\s+/g, " ").toLowerCase();
+function linkRegexFor(title) {
+  const body = (title || "").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  return new RegExp("\\[\\[\\s*" + body + "\\s*\\]\\]", "gi");
+}
+function extractLinks(text) {
+  const seen = new Set(), out = [];
+  for (const m of (text || "").matchAll(WIKI_RE)) {
+    const t = m[1].trim();
+    if (t && !seen.has(normTitle(t))) { seen.add(normTitle(t)); out.push(t); }
+  }
+  return out;
+}
+function linkAtPos(text, pos) {
+  for (const m of (text || "").matchAll(WIKI_RE)) {
+    if (pos >= m.index && pos <= m.index + m[0].length) return { title: m[1].trim(), start: m.index, end: m.index + m[0].length };
+  }
+  return null;
+}
+// ⌘K / link button: unlink if the cursor is on a link, otherwise link the selection.
+// Returns { text, start, end } for the new text + selection, or null to do nothing.
+function toggleLink(text, start, end) {
+  const hit = linkAtPos(text, start);
+  if (hit && end <= hit.end) {
+    const inner = text.slice(hit.start + 2, hit.end - 2);
+    return { text: text.slice(0, hit.start) + inner + text.slice(hit.end), start: hit.start, end: hit.start + inner.length };
+  }
+  if (start === end) return null;
+  let s = start, e = end;
+  while (s < e && /\s/.test(text[s])) s++;
+  while (e > s && /\s/.test(text[e - 1])) e--;
+  const sel = text.slice(s, e);
+  if (!sel || /[\n\[\]]/.test(sel)) return null;
+  return { text: text.slice(0, s) + "[[" + sel + "]]" + text.slice(e), start: s + 2, end: s + 2 + sel.length };
+}
+function unlinkAll(text, title) {
+  return text.replace(linkRegexFor(title), m => m.slice(2, -2).trim());
+}
+const entryLabel = (entry) => (entry?.title || (entry?.text || "").split("\n")[0].replace(/\*\*|__|\[\[|\]\]/g, "").slice(0, 40) || "Untitled");
+
+// Under the editor: the page's outgoing links, and the pages that link here
+function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef }) {
+  const links = extractLinks(text);
+  if (!links.length && !(backlinks && backlinks.length)) return null;
+  const chip = (ok) => ({
+    display: "inline-flex", alignItems: "center", borderRadius: 12, overflow: "hidden",
+    border: ok ? "1px solid #85B7EB" : "1px dashed #b4b2a9", background: ok ? "#E6F1FB" : "transparent",
+  });
+  const chipBtn = (ok) => ({
+    fontSize: 12, padding: "2px 4px 2px 9px", border: "none", borderRadius: 0, background: "transparent",
+    color: ok ? "#185FA5" : "#666663", cursor: "pointer", fontFamily: "inherit", lineHeight: 1.4,
+  });
+  const meta = (e) => e.metaKey || e.ctrlKey;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+      {links.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+          <span style={{ color: "#999996", marginRight: 2 }}>Links:</span>
+          {links.map(t => {
+            const ok = exists(t);
+            return (
+              <span key={t} style={chip(ok)} data-link-chip={t}>
+                <button onMouseDown={e => e.preventDefault()} onClick={e => onFollow(t, meta(e))}
+                  title={ok ? "Open here · ⌘-click opens a separate window" : "Page doesn't exist yet — click to create it"}
+                  style={chipBtn(ok)}>{ok ? t : `+ ${t}`}</button>
+                <button onMouseDown={e => e.preventDefault()} onClick={() => onUnlink(t)} title="Unlink (keeps the words)"
+                  style={{ ...chipBtn(ok), padding: "2px 8px 2px 3px", color: "#999996" }}>×</button>
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {backlinks && backlinks.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+          <span style={{ color: "#999996", marginRight: 2 }}>Linked from:</span>
+          {backlinks.map(ref => (
+            <span key={ref.kind + ref.entry.id} style={{ ...chip(true), background: "#f2f1ee", borderColor: "#d4d3d0" }} data-backlink={entryLabel(ref.entry)}>
+              <button onMouseDown={e => e.preventDefault()} onClick={e => onOpenRef(ref, meta(e))}
+                title="Open here · ⌘-click opens a separate window"
+                style={{ ...chipBtn(true), color: "#444441", padding: "2px 9px" }}>↩ {entryLabel(ref.entry)}</button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FormattedText({ children, onLink, linkExists }) {
   if (typeof children !== "string") return <span>{children}</span>;
   // Split by formatting markers: **bold** and __underline__
   // Process line by line to preserve whitespace/newlines
@@ -576,13 +668,33 @@ function FormattedText({ children }) {
       return <Linkify key={key}>{part.content}</Linkify>;
     });
   };
+  // Pull out [[links]] first, then apply bold/underline to the text between them
+  const renderLine = (line, lineIdx) => {
+    const pieces = line.split(WIKI_RE);  // odd indices are link titles
+    if (pieces.length === 1) return formatLine(line, lineIdx);
+    return pieces.map((piece, j) => {
+      if (j % 2 === 0) return piece ? <span key={j}>{formatLine(piece, `${lineIdx}-${j}`)}</span> : null;
+      const title = piece.trim();
+      const ok = linkExists ? linkExists(title) : true;
+      if (!onLink) return <span key={j}>{title}</span>;
+      return (
+        <a key={j} href="#" data-wiki-link={title}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); onLink(title, e.metaKey || e.ctrlKey); }}
+          title={ok ? "Open · ⌘-click opens a separate window" : "Page doesn't exist yet — click to create it"}
+          style={{
+            color: ok ? "#185FA5" : "#888885", textDecoration: "underline",
+            textDecorationStyle: ok ? "solid" : "dashed", textUnderlineOffset: 2, cursor: "pointer",
+          }}>{title}</a>
+      );
+    });
+  };
   const lines = children.split("\n");
   return (
     <span>
       {lines.map((line, i) => (
         <span key={i}>
           {i > 0 && "\n"}
-          {formatLine(line, i)}
+          {renderLine(line, i)}
         </span>
       ))}
     </span>
@@ -1129,8 +1241,39 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
   );
 }
 
-function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAddTodo, onPopOut }) {
+// Entries store `title` only when there is one
+function withTitle(entry, title) {
+  const t = (title || "").trim();
+  const out = { ...entry };
+  if (t) out.title = t; else delete out.title;
+  return out;
+}
+// When a Library page is renamed, rewrite [[Old Title]] → [[New Title]] everywhere
+// (unless another page still has the old title).
+function renameLinks(d, oldTitle, newTitle, selfId) {
+  const taken = Object.values(d.library || {}).some(list => list.some(e => e.id !== selfId && normTitle(e.title) === normTitle(oldTitle)));
+  if (taken) return d;
+  const fix = (e) => (e.text && linkRegexFor(oldTitle).test(e.text) ? { ...e, text: e.text.replace(linkRegexFor(oldTitle), `[[${newTitle}]]`) } : e);
+  const library = {};
+  Object.entries(d.library || {}).forEach(([c, list]) => { library[c] = list.map(fix); });
+  const notes = {};
+  Object.entries(d.notes || {}).forEach(([wk, cats]) => {
+    notes[wk] = {};
+    Object.entries(cats || {}).forEach(([c, list]) => { notes[wk][c] = (list || []).map(fix); });
+  });
+  return { ...d, library, notes };
+}
+
+const titleInputStyle = {
+  flex: 1, minWidth: 0, fontSize: 18, fontWeight: 600, color: "#1a1a1a",
+  border: "none", borderBottom: "1px solid #e4e3df", borderRadius: 0,
+  background: "transparent", padding: "4px 0", outline: "none", fontFamily: "inherit",
+};
+
+function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAddTodo, onPopOut,
+  linkExists, backlinks, onFollow, onOpenRef, onBack, backLabel }) {
   const [text, setText] = useState(entry?.text || "");
+  const [title, setTitle] = useState(entry?.title || "");
   const [todoPicker, setTodoPicker] = useState(null);
   const [todoConfirm, setTodoConfirm] = useState(null);
   const textRef = useRef(null);
@@ -1156,6 +1299,26 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
       setTimeout(() => { ta.selectionStart = start + marker.length; ta.selectionEnd = end + marker.length; ta.focus(); }, 0);
     }
   };
+  const applyToggleLink = () => {
+    const ta = textRef.current;
+    if (!ta) return false;
+    const r = toggleLink(text, ta.selectionStart, ta.selectionEnd);
+    if (!r) return false;
+    setText(r.text);
+    setTimeout(() => { ta.focus(); ta.selectionStart = r.start; ta.selectionEnd = r.end; }, 0);
+    return true;
+  };
+  const onTextKeyDown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && onFollow) {
+      if (applyToggleLink()) { e.preventDefault(); e.stopPropagation(); }
+    }
+  };
+  // ⌘-click a [[link]] in the text opens it in a separate window
+  const onTextClick = (e) => {
+    if (!(e.metaKey || e.ctrlKey) || !onFollow) return;
+    const hit = linkAtPos(text, e.currentTarget.selectionStart);
+    if (hit) { e.preventDefault(); onFollow(hit.title, true, text, title); }
+  };
   const handleCreateTodo = () => {
     if (!textRef.current) return;
     const start = textRef.current.selectionStart;
@@ -1174,11 +1337,20 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
   };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ fontSize: 16, fontWeight: 500 }}>{entry ? "Edit note" : "New note"}</div>
-        <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+      {onBack && (
+        <button onClick={() => onBack(text, title)} title="Back to the previous page" style={{
+          alignSelf: "flex-start", fontSize: 12, padding: "2px 8px", marginBottom: -4,
+          background: "transparent", color: "#185FA5", border: "none", cursor: "pointer",
+        }}>← {backLabel || "Back"}</button>
+      )}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <input value={title} onChange={e => setTitle(e.target.value)}
+          placeholder="Title (optional)" aria-label="Title"
+          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); textRef.current?.focus(); } }}
+          style={titleInputStyle} />
+        <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0 }}>
           {onPopOut && (
-            <button onClick={() => onPopOut(text)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
+            <button onClick={() => onPopOut(text, title)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
               fontSize: 12, padding: "2px 8px", border: "1px solid #d4d3d0", marginRight: 6,
               background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
               fontFamily: "inherit", lineHeight: 1.3,
@@ -1203,12 +1375,29 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
             onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
             onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
           >U</button>
+          {onFollow && (
+            <button onMouseDown={e => e.preventDefault()} onClick={applyToggleLink} title="Link / unlink — select text first (⌘K)" style={{
+              fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0",
+              background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
+              fontFamily: "inherit", lineHeight: 1.3,
+            }}
+              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
+            >[[ ]]</button>
+          )}
         </div>
       </div>
       <textarea ref={textRef} placeholder="Write your thoughts..." value={text}
+        onKeyDown={onTextKeyDown} onClick={onTextClick}
         onChange={e => setText(e.target.value)}
-        style={{ fontSize: 14, padding: "10px", minHeight: 180, resize: "vertical", lineHeight: 1.6,
+        style={{ fontSize: 15, padding: "12px 14px", minHeight: "min(52vh, 560px)", resize: "vertical", lineHeight: 1.65,
           borderRadius: 8, border: "1px solid #d4d3d0", fontFamily: "inherit" }} />
+      {onFollow && (
+        <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
+          onFollow={(t, nw) => onFollow(t, nw, text, title)}
+          onUnlink={t => setText(unlinkAll(text, t))}
+          onOpenRef={(ref, nw) => onOpenRef(ref, nw, text, title)} />
+      )}
       {todoPicker && (
         <div style={{ background: "#f8f8f6", borderRadius: 8, padding: "10px 12px" }}>
           <div style={{ fontSize: 12, color: "#666663", marginBottom: 6 }}>
@@ -1250,7 +1439,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
         )}
         <span style={{ flex: 1 }} />
         <button onClick={onCancel}>Cancel</button>
-        <button onClick={() => { if (text.trim()) onSave(text.trim()); }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
+        <button onClick={() => { if (text.trim() || title.trim()) onSave(text.trim(), title.trim()); }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
       </div>
     </div>
   );
@@ -1283,44 +1472,88 @@ function afterPointerRelease(fn) {
 // A non-modal, draggable, resizable note editor. Several can be open at once,
 // and the rest of the planner stays fully usable behind them. Text autosaves
 // shortly after you stop typing, and immediately when the panel loses focus.
+// Roomy by default for writing, but never bigger than the window
+function defaultPanelSize() {
+  if (typeof window === "undefined") return { w: 620, h: 560 };
+  return {
+    w: Math.max(320, Math.min(620, window.innerWidth - 80)),
+    h: Math.max(260, Math.min(560, window.innerHeight - 120)),
+  };
+}
+
 function FloatingNotePanel({
-  title, subtitle, accent, initialText, initialPos, z,
+  title, subtitle, accent, initialText, initialTitle, initialPos, z,
   onSave, onClose, onDelete, onFocus, todoCategories, onAddTodo,
+  docKey, linkExists, backlinks, onFollow, onOpenRef, onBack, backLabel,
 }) {
   const [text, setText] = useState(initialText || "");
+  const [pageTitle, setPageTitle] = useState(initialTitle || "");
   const [pos, setPos] = useState(initialPos);
-  const [size, setSize] = useState({ w: 380, h: 320 });
+  const [size, setSize] = useState(defaultPanelSize);
   const [minimized, setMinimized] = useState(false);
   const [status, setStatus] = useState("");
   const [todoPicker, setTodoPicker] = useState(null);
   const [todoConfirm, setTodoConfirm] = useState(null);
   const textRef = useRef(null);
-  const textValRef = useRef(text);
-  const lastSavedRef = useRef(initialText || "");
+  // Title + body compared together so either one changing triggers a save
+  const snapshot = (tl, tx) => tl.trim() + "\u0000" + tx.trim();
+  const valRef = useRef({ text, title: pageTitle });
+  const lastSavedRef = useRef(snapshot(initialTitle || "", initialText || ""));
   const timerRef = useRef(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
-  textValRef.current = text;
+  valRef.current = { text, title: pageTitle };
 
   const saveNow = useCallback(() => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
-    const t = textValRef.current;
-    if (t.trim() === lastSavedRef.current.trim()) { setStatus(s => (s === "saving" ? "saved" : s)); return; }
-    if (!t.trim()) return; // never autosave an empty note over real content
-    onSaveRef.current(t);
-    lastSavedRef.current = t;
+    const { text: t, title: tl } = valRef.current;
+    const snap = snapshot(tl, t);
+    if (snap === lastSavedRef.current) { setStatus(s => (s === "saving" ? "saved" : s)); return; }
+    if (!t.trim() && !tl.trim()) return; // never autosave an empty note over real content
+    onSaveRef.current(t, tl);
+    lastSavedRef.current = snap;
     setStatus("saved");
   }, []);
   // Autosave/blur path: wait out any in-progress click first
   const flush = useCallback(() => afterPointerRelease(saveNow), [saveNow]);
 
+  // The panel navigated to a different page (followed a link / went back):
+  // load it. Refs are reset synchronously so a late autosave can't write the
+  // old page's text into the new one.
+  const firstDocRef = useRef(true);
+  useLayoutEffect(() => {
+    if (firstDocRef.current) { firstDocRef.current = false; return; }
+    const t = initialText || "", tl = initialTitle || "";
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    valRef.current = { text: t, title: tl };
+    lastSavedRef.current = snapshot(tl, t);
+    setText(t);
+    setPageTitle(tl);
+    setStatus("");
+    setTodoPicker(null);
+    setTimeout(() => textRef.current?.focus(), 0);
+  }, [docKey]);  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Leave this page: save it first, then let the parent navigate
+  const leaveThen = (fn) => { saveNow(); fn(); };
+
+  const applyToggleLink = () => {
+    const ta = textRef.current;
+    if (!ta) return false;
+    const r = toggleLink(text, ta.selectionStart, ta.selectionEnd);
+    if (!r) return false;
+    setText(r.text);
+    setTimeout(() => { ta.focus(); ta.selectionStart = r.start; ta.selectionEnd = r.end; }, 0);
+    return true;
+  };
+
   // Debounced autosave while typing
   useEffect(() => {
-    if (text.trim() === lastSavedRef.current.trim()) return;
+    if (snapshot(pageTitle, text) === lastSavedRef.current) return;
     setStatus("saving");
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(flush, 700);
-  }, [text, flush]);
+  }, [text, pageTitle, flush]);
 
   // Save on tab close / reload as a best effort
   useEffect(() => {
@@ -1418,7 +1651,7 @@ function FloatingNotePanel({
       }}>
         <div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: accent.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {minimized && text.trim() ? text.trim().split("\n")[0].replace(/\*\*|__/g, "") : title}
+            {minimized ? (pageTitle.trim() || text.trim().split("\n")[0].replace(/\*\*|__/g, "") || title) : title}
           </div>
           <div style={{ fontSize: 10, color: "#999996", whiteSpace: "nowrap" }}>
             {minimized ? title : subtitle}
@@ -1430,6 +1663,7 @@ function FloatingNotePanel({
           <>
             <button onMouseDown={e => e.preventDefault()} onClick={() => wrapSelection("**")} title="Bold" style={{ ...iconBtn, fontWeight: 700 }}>B</button>
             <button onMouseDown={e => e.preventDefault()} onClick={() => wrapSelection("__")} title="Underline" style={{ ...iconBtn, textDecoration: "underline" }}>U</button>
+            <button onMouseDown={e => e.preventDefault()} onClick={applyToggleLink} title="Link / unlink — select text first (⌘K)" style={{ ...iconBtn, fontSize: 12 }}>[[ ]]</button>
           </>
         )}
         <button onClick={() => { saveNow(); setMinimized(m => !m); }} title={minimized ? "Expand" : "Minimize"} style={iconBtn}>{minimized ? "▢" : "–"}</button>
@@ -1438,18 +1672,47 @@ function FloatingNotePanel({
 
       {!minimized && (
         <>
+          {onBack && (
+            <div style={{ padding: "6px 10px 0", flexShrink: 0 }}>
+              <button onClick={() => leaveThen(onBack)} title="Back to the previous page" style={{
+                fontSize: 12, padding: "1px 4px", background: "transparent", color: "#185FA5", border: "none", cursor: "pointer",
+              }}>← {backLabel || "Back"}</button>
+            </div>
+          )}
+          <div style={{ padding: "8px 14px 0", flexShrink: 0, display: "flex" }}>
+            <input value={pageTitle} onChange={e => setPageTitle(e.target.value)} onBlur={flush}
+              placeholder="Title (optional)" aria-label="Title"
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); textRef.current?.focus(); } }}
+              style={{ ...titleInputStyle, fontSize: 16 }} />
+          </div>
           <textarea
             ref={textRef}
             value={text}
             placeholder="Write your thoughts..."
             onChange={e => setText(e.target.value)}
+            onKeyDown={e => {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && applyToggleLink()) { e.preventDefault(); e.stopPropagation(); }
+            }}
+            onClick={e => {
+              if (!(e.metaKey || e.ctrlKey)) return;
+              const hit = linkAtPos(text, e.currentTarget.selectionStart);
+              if (hit) { e.preventDefault(); leaveThen(() => onFollow(hit.title, true)); }
+            }}
             onBlur={flush}
             style={{
               flex: 1, minHeight: 0, width: "100%", resize: "none",
               border: "none", borderRadius: 0, outline: "none",
-              padding: "10px 12px", fontSize: 14, lineHeight: 1.6, fontFamily: "inherit",
+              padding: "10px 14px", fontSize: 15, lineHeight: 1.65, fontFamily: "inherit",
             }}
           />
+          {(extractLinks(text).length > 0 || (backlinks && backlinks.length > 0)) && (
+            <div style={{ padding: "8px 12px", borderTop: "1px solid #eeede9", flexShrink: 0, maxHeight: 110, overflowY: "auto" }}>
+              <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
+                onFollow={(t, nw) => leaveThen(() => onFollow(t, nw))}
+                onUnlink={t => setText(unlinkAll(text, t))}
+                onOpenRef={(ref, nw) => leaveThen(() => onOpenRef(ref, nw))} />
+            </div>
+          )}
           {todoPicker && (
             <div style={{ background: "#f8f8f6", padding: "8px 10px", borderTop: "1px solid #eeede9", flexShrink: 0 }}>
               <div style={{ fontSize: 11, color: "#666663", marginBottom: 5 }}>
@@ -1497,7 +1760,7 @@ function escapeRegExp(str) {
 }
 // Plain searchable text: drop **bold** / __underline__ markers, flatten newlines
 function plainText(str) {
-  return (str || "").replace(/\*\*|__/g, "").replace(/\s*\n\s*/g, " ").trim();
+  return (str || "").replace(/\*\*|__|\[\[|\]\]/g, "").replace(/\s*\n\s*/g, " ").trim();
 }
 function searchTerms(query) {
   return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -1568,7 +1831,7 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
       const weekLabel = `week of ${Number(m)}/${Number(d)}`;
       const inWeek = [];
       noteCategories.forEach(c => ((data.notes[week] || {})[c] || []).forEach(entry => {
-        const t = plainText(entry.text);
+        const t = plainText((entry.title ? entry.title + " — " : "") + entry.text);
         if (matchesAll(t, terms)) inWeek.push({ kind: "note", id: entry.id, text: t, key: c, week, meta: `${c} · ${weekLabel}`, at: entry.updatedAt || 0 });
       }));
       inWeek.sort((a, b) => b.at - a.at);
@@ -1578,7 +1841,7 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
 
     const lib = [];
     libraryCategories.forEach(c => ((data.library || {})[c] || []).forEach(entry => {
-      const t = plainText(entry.text);
+      const t = plainText((entry.title ? entry.title + " — " : "") + entry.text);
       if (matchesAll(t, terms)) lib.push({ kind: "library", id: entry.id, text: t, key: c, meta: c });
     }));
     if (lib.length) out.push({ label: "Library", items: lib });
@@ -1790,6 +2053,7 @@ export default function Planner() {
   // ⌘K / Ctrl+K anywhere, or "/" when not typing, opens search
   useEffect(() => {
     const onKey = (e) => {
+      if (e.defaultPrevented) return;   // an editor used ⌘K to link/unlink
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen(true);
@@ -2091,32 +2355,27 @@ export default function Planner() {
   // ─── NOTES CRUD ───
   const getWeekNotes = () => (data.notes || {})[viewingMonday] || {};
 
-  const addNoteEntry = (category, text) => {
+  const addNoteEntry = (category, text, title) => {
     const notes = JSON.parse(JSON.stringify(data.notes || {}));
     if (!notes[viewingMonday]) notes[viewingMonday] = {};
     if (!notes[viewingMonday][category]) notes[viewingMonday][category] = [];
     const now = Date.now();
-    notes[viewingMonday][category].push({ id: uid(), text, createdAt: now, updatedAt: now });
+    notes[viewingMonday][category].push(withTitle({ id: uid(), text, createdAt: now, updatedAt: now }, title));
     persist({ ...data, notes });
     setModal(null);
   };
 
-  const editNoteEntry = (category, entryId, text) => {
-    const notes = JSON.parse(JSON.stringify(data.notes || {}));
-    const catEntries = notes[viewingMonday]?.[category];
-    if (!catEntries) return;
-    const idx = catEntries.findIndex(e => e.id === entryId);
-    if (idx === -1) return;
-    catEntries[idx] = { ...catEntries[idx], text, updatedAt: Date.now() };
-    persist({ ...data, notes });
+  const editNoteEntry = (category, entryId, text, title, weekKey) => {
+    savePanel({ kind: "note", category, weekKey: weekKey || viewingMonday, entryId }, text, title);
     setModal(null);
   };
 
-  const deleteNoteEntry = (category, entryId) => {
+  const deleteNoteEntry = (category, entryId, weekKey) => {
+    const wk = weekKey || viewingMonday;
     const notes = JSON.parse(JSON.stringify(data.notes || {}));
-    const catEntries = notes[viewingMonday]?.[category];
+    const catEntries = notes[wk]?.[category];
     if (!catEntries) return;
-    notes[viewingMonday][category] = catEntries.filter(e => e.id !== entryId);
+    notes[wk][category] = catEntries.filter(e => e.id !== entryId);
     persist({ ...data, notes });
     setModal(null);
   };
@@ -2144,23 +2403,17 @@ export default function Planner() {
   // ─── LIBRARY CRUD ───
   const libraryCategories = data.libraryCategories || DEFAULT_LIBRARY_CATEGORIES;
 
-  const addLibraryEntry = (category, text) => {
+  const addLibraryEntry = (category, text, title) => {
     const library = JSON.parse(JSON.stringify(data.library || {}));
     if (!library[category]) library[category] = [];
     const now = Date.now();
-    library[category].push({ id: uid(), text, createdAt: now, updatedAt: now });
+    library[category].push(withTitle({ id: uid(), text, createdAt: now, updatedAt: now }, title));
     persist({ ...data, library });
     setModal(null);
   };
 
-  const editLibraryEntry = (category, entryId, text) => {
-    const library = JSON.parse(JSON.stringify(data.library || {}));
-    const catEntries = library[category];
-    if (!catEntries) return;
-    const idx = catEntries.findIndex(e => e.id === entryId);
-    if (idx === -1) return;
-    catEntries[idx] = { ...catEntries[idx], text, updatedAt: Date.now() };
-    persist({ ...data, library });
+  const editLibraryEntry = (category, entryId, text, title) => {
+    savePanel({ kind: "library", category, weekKey: null, entryId }, text, title);
     setModal(null);
   };
 
@@ -2182,15 +2435,15 @@ export default function Planner() {
     setFloatingNotes(list => list.map(p => (p.pid === pid ? { ...p, z } : p)));
   };
 
-  const openFloating = ({ kind, category, weekKey, entry, text }) => {
+  const openFloating = ({ kind, category, weekKey, entry, text, title }) => {
     const existing = entry && findPanelFor(kind, entry.id);
     if (existing) { focusPanel(existing.pid); setModal(null); return; }
     zCounterRef.current += 1;
     const n = floatingNotes.length;
-    const w = 380;
+    const { w, h } = defaultPanelSize();
     const initialPos = {
       x: Math.max(16, window.innerWidth - w - 40 - n * 28),
-      y: Math.min(80 + n * 28, Math.max(16, window.innerHeight - 360)),
+      y: Math.max(16, Math.min(70 + n * 28, window.innerHeight - h - 20)),
     };
     const panel = {
       pid: uid(),
@@ -2199,21 +2452,23 @@ export default function Planner() {
       entryId: entry ? entry.id : uid(),   // new notes get their id up front so autosave upserts one entry
       isNew: !entry,
       initialText: text ?? entry?.text ?? "",
+      initialTitle: title ?? entry?.title ?? "",
       initialPos,
       z: zCounterRef.current,
     };
     setFloatingNotes(list => [...list, panel]);
     setModal(null);
     // A popped-out new note that already has text is saved right away
-    if (panel.isNew && panel.initialText.trim()) savePanel(panel, panel.initialText);
+    if (panel.isNew && (panel.initialText.trim() || panel.initialTitle.trim())) savePanel(panel, panel.initialText, panel.initialTitle);
   };
 
   const closePanel = (pid) => setFloatingNotes(list => list.filter(p => p.pid !== pid));
 
   // Upsert: update the entry if it exists, otherwise create it with the panel's id.
-  const savePanel = (panel, rawText) => {
-    const text = rawText.trim();
-    if (!text) return;
+  const savePanel = (panel, rawText, rawTitle) => {
+    const text = (rawText || "").trim();
+    const title = (rawTitle || "").trim();
+    if (!text && !title) return;
     persistUpdate(d => {
       const now = Date.now();
       if (panel.kind === "note") {
@@ -2222,10 +2477,10 @@ export default function Planner() {
         const list = notes[panel.weekKey][panel.category] || (notes[panel.weekKey][panel.category] = []);
         const idx = list.findIndex(e => e.id === panel.entryId);
         if (idx >= 0) {
-          if (list[idx].text === text) return null;
-          list[idx] = { ...list[idx], text, updatedAt: now };
+          if (list[idx].text === text && (list[idx].title || "") === title) return null;
+          list[idx] = withTitle({ ...list[idx], text, updatedAt: now }, title);
         } else {
-          list.push({ id: panel.entryId, text, createdAt: now, updatedAt: now });
+          list.push(withTitle({ id: panel.entryId, text, createdAt: now, updatedAt: now }, title));
         }
         return { ...d, notes };
       }
@@ -2233,10 +2488,14 @@ export default function Planner() {
       const list = library[panel.category] || (library[panel.category] = []);
       const idx = list.findIndex(e => e.id === panel.entryId);
       if (idx >= 0) {
-        if (list[idx].text === text) return null;
-        list[idx] = { ...list[idx], text, updatedAt: now };
+        if (list[idx].text === text && (list[idx].title || "") === title) return null;
+        const oldTitle = list[idx].title || "";
+        list[idx] = withTitle({ ...list[idx], text, updatedAt: now }, title);
+        if (oldTitle && title && normTitle(oldTitle) !== normTitle(title)) {
+          return renameLinks({ ...d, library }, oldTitle, title, panel.entryId);
+        }
       } else {
-        list.push({ id: panel.entryId, text, createdAt: now, updatedAt: now });
+        list.push(withTitle({ id: panel.entryId, text, createdAt: now, updatedAt: now }, title));
       }
       return { ...d, library };
     });
@@ -2281,8 +2540,121 @@ export default function Planner() {
   const openEntry = (kind, category, entry) => {
     const existing = findPanelFor(kind, entry.id);
     if (existing) { focusPanel(existing.pid); return; }
-    setModal({ type: kind === "note" ? "editNote" : "editLibrary", category, entry });
+    setModal({ type: kind === "note" ? "editNote" : "editLibrary", category, entry, weekKey: kind === "note" ? viewingMonday : null });
   };
+
+  // ─── WIKI LINKS ───
+  const findLibraryPage = (d, title, preferCat) => {
+    const key = normTitle(title);
+    if (!key) return null;
+    const cats = d.libraryCategories || DEFAULT_LIBRARY_CATEGORIES;
+    const order = preferCat && cats.includes(preferCat) ? [preferCat, ...cats.filter(c => c !== preferCat)] : cats;
+    for (const c of order) {
+      const e = ((d.library || {})[c] || []).find(x => normTitle(x.title) === key);
+      if (e) return { category: c, entry: e };
+    }
+    return null;
+  };
+  const pageExists = (t) => !!findLibraryPage(data, t);
+
+  // Every Library page / note whose text links to this title
+  const getBacklinks = (title, selfId) => {
+    if (!normTitle(title)) return [];
+    const out = [];
+    const test = (txt) => linkRegexFor(title).test(txt || "");
+    libraryCategories.forEach(c => ((data.library || {})[c] || []).forEach(e => {
+      if (e.id !== selfId && test(e.text)) out.push({ kind: "library", category: c, weekKey: null, entry: e });
+    }));
+    Object.keys(data.notes || {}).sort().reverse().forEach(wk => noteCategories.forEach(c => ((data.notes[wk] || {})[c] || []).forEach(e => {
+      if (e.id !== selfId && test(e.text)) out.push({ kind: "note", category: c, weekKey: wk, entry: e });
+    })));
+    return out;
+  };
+
+  const lookupEntry = (ref) => {
+    const d = dataRef.current || data;
+    const list = ref.kind === "note" ? (d.notes?.[ref.weekKey]?.[ref.category] || []) : (d.library?.[ref.category] || []);
+    return list.find(e => e.id === (ref.entryId || ref.entry?.id)) || null;
+  };
+
+  const navigatePanel = (pid, ref, history) => {
+    const other = findPanelFor(ref.kind, ref.entry.id);
+    if (other && other.pid !== pid) { focusPanel(other.pid); return; }
+    setFloatingNotes(list => list.map(p => (p.pid === pid ? {
+      ...p, kind: ref.kind, category: ref.category, weekKey: ref.kind === "note" ? ref.weekKey : null,
+      entryId: ref.entry.id, isNew: false,
+      initialText: ref.entry.text || "", initialTitle: ref.entry.title || "",
+      history,
+    } : p)));
+  };
+
+  // Open a page/note. `from` (the page being left) goes onto the back history.
+  const openRef = (ref, { newWindow, panelPid, from, history = [] } = {}) => {
+    const nextHistory = from ? [...history, from] : history;
+    if (newWindow) { openFloating({ kind: ref.kind, category: ref.category, weekKey: ref.weekKey, entry: ref.entry }); return; }
+    if (panelPid) { setModal(null); navigatePanel(panelPid, ref, nextHistory); return; }
+    const existing = findPanelFor(ref.kind, ref.entry.id);
+    if (existing) { setModal(null); focusPanel(existing.pid); return; }
+    setModal({
+      type: ref.kind === "note" ? "editNote" : "editLibrary",
+      category: ref.category, weekKey: ref.kind === "note" ? ref.weekKey : null,
+      entry: ref.entry, history: nextHistory,
+    });
+  };
+
+  // Follow [[title]]. Missing pages are created in the same Library category
+  // when linking from a Library page; from a note, you pick the category.
+  const followLink = ({ title, from, newWindow, panelPid, history, chosenCategory }) => {
+    const d = dataRef.current || data;
+    let target = findLibraryPage(d, title, from?.kind === "library" ? from.category : null);
+    if (!target) {
+      const cat = chosenCategory || (from?.kind === "library" ? from.category : null);
+      if (!cat) { setModal({ type: "createPage", title, args: { title, from, newWindow, panelPid, history } }); return; }
+      const now = Date.now();
+      const entry = { id: uid(), title: title.trim(), text: "", createdAt: now, updatedAt: now };
+      persistUpdate(dd => {
+        const library = { ...(dd.library || {}) };
+        library[cat] = [...(library[cat] || []), entry];
+        return { ...dd, library, libraryCollapsed: { ...(dd.libraryCollapsed || {}), [cat]: false } };
+      });
+      target = { category: cat, entry };
+    }
+    setModal(null);
+    openRef({ kind: "library", category: target.category, weekKey: null, entry: target.entry }, { newWindow, panelPid, from, history });
+  };
+
+  const goBack = ({ history, panelPid }) => {
+    const h = [...(history || [])];
+    while (h.length) {
+      const last = h.pop();
+      const entry = lookupEntry(last);
+      if (entry) { openRef({ kind: last.kind, category: last.category, weekKey: last.weekKey, entry }, { panelPid, history: h }); return; }
+    }
+  };
+  const backLabelFor = (history) => {
+    if (!history || !history.length) return null;
+    const e = lookupEntry(history[history.length - 1]);
+    return e ? entryLabel(e) : "Back";
+  };
+
+  // The modal editor saves its current page (if it has anything) before leaving it
+  const leaveModal = (m, text, title) => {
+    const kind = m.type === "addNote" || m.type === "editNote" ? "note" : "library";
+    const src = { kind, category: m.category, weekKey: kind === "note" ? (m.weekKey || viewingMonday) : null, entryId: m.entry?.id || uid() };
+    if (!(text || "").trim() && !(title || "").trim()) return null;
+    savePanel(src, text, title);
+    return src;
+  };
+  const modalLinkProps = (m) => ({
+    linkExists: pageExists,
+    backlinks: m.entry ? getBacklinks(m.entry.title, m.entry.id) : [],
+    onFollow: (t, nw, text, title) => followLink({ title: t, from: leaveModal(m, text, title), newWindow: nw, history: m.history || [] }),
+    onOpenRef: (ref, nw, text, title) => openRef(ref, { newWindow: nw, from: leaveModal(m, text, title), history: m.history || [] }),
+    onBack: m.history && m.history.length ? (text, title) => { leaveModal(m, text, title); goBack({ history: m.history }); } : undefined,
+    backLabel: backLabelFor(m.history),
+  });
+  const cardLink = (kind, category, weekKey, entry) => (t, nw) =>
+    followLink({ title: t, from: { kind, category, weekKey, entryId: entry.id }, newWindow: nw, history: [] });
 
   // ─── SEARCH NAVIGATION ───
   // Categories this one is nested under (nearest parent first)
@@ -3364,9 +3736,14 @@ export default function Planner() {
                         onMouseEnter={e => e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.08)"}
                         onMouseLeave={e => e.currentTarget.style.boxShadow = "none"}
                       >
-                        <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
-                          <FormattedText>{entry.text}</FormattedText>
-                        </div>
+                        {entry.title && (
+                          <div style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}>{entry.title}</div>
+                        )}
+                        {entry.text && (
+                          <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
+                            <FormattedText onLink={cardLink("note", cat, viewingMonday, entry)} linkExists={pageExists}>{entry.text}</FormattedText>
+                          </div>
+                        )}
                         <div style={{ fontSize: 11, color: cc.text, marginTop: 6, opacity: 0.7 }}>
                           {formatNoteTimestamp(entry.createdAt)}
                           {entry.updatedAt && entry.updatedAt !== entry.createdAt && (
@@ -3452,9 +3829,14 @@ export default function Planner() {
                         onMouseEnter={e => e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.08)"}
                         onMouseLeave={e => e.currentTarget.style.boxShadow = "none"}
                       >
-                        <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
-                          <FormattedText>{entry.text}</FormattedText>
-                        </div>
+                        {entry.title && (
+                          <div style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}>{entry.title}</div>
+                        )}
+                        {entry.text && (
+                          <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
+                            <FormattedText onLink={cardLink("library", cat, null, entry)} linkExists={pageExists}>{entry.text}</FormattedText>
+                          </div>
+                        )}
                         <div style={{ fontSize: 11, color: cc.text, marginTop: 6, opacity: 0.7 }}>
                           {formatNoteTimestamp(entry.createdAt)}
                           {entry.updatedAt && entry.updatedAt !== entry.createdAt && (
@@ -3651,11 +4033,12 @@ export default function Planner() {
         </Modal>
       )}
       {modal?.type === "addNote" && (
-        <Modal onClose={() => setModal(null)}>
+        <Modal wide onClose={() => setModal(null)}>
           <NoteEntryForm
-            onSave={text => addNoteEntry(modal.category, text)}
+            {...modalLinkProps(modal)}
+            onSave={(text, title) => addNoteEntry(modal.category, text, title)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text) => openFloating({ kind: "note", category: modal.category, weekKey: viewingMonday, entry: null, text })}
+            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "note", category: modal.category, weekKey: viewingMonday, entry: null, text, title })}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
               ...flatCategories.map(c => ({ name: c, label: c, section: "flat", ...getCatColor(c, flatCategories) })),
@@ -3671,13 +4054,15 @@ export default function Planner() {
         </Modal>
       )}
       {modal?.type === "editNote" && (
-        <Modal onClose={() => setModal(null)}>
+        <Modal wide onClose={() => setModal(null)}>
           <NoteEntryForm
+            key={modal.entry.id}
             entry={modal.entry}
-            onSave={text => editNoteEntry(modal.category, modal.entry.id, text)}
+            {...modalLinkProps(modal)}
+            onSave={(text, title) => editNoteEntry(modal.category, modal.entry.id, text, title, modal.weekKey)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text) => openFloating({ kind: "note", category: modal.category, weekKey: viewingMonday, entry: modal.entry, text })}
-            onDelete={() => deleteNoteEntry(modal.category, modal.entry.id)}
+            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "note", category: modal.category, weekKey: modal.weekKey || viewingMonday, entry: modal.entry, text, title })}
+            onDelete={() => deleteNoteEntry(modal.category, modal.entry.id, modal.weekKey)}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
               ...flatCategories.map(c => ({ name: c, label: c, section: "flat", ...getCatColor(c, flatCategories) })),
@@ -3707,11 +4092,12 @@ export default function Planner() {
         </Modal>
       )}
       {modal?.type === "addLibrary" && (
-        <Modal onClose={() => setModal(null)}>
+        <Modal wide onClose={() => setModal(null)}>
           <NoteEntryForm
-            onSave={text => addLibraryEntry(modal.category, text)}
+            {...modalLinkProps(modal)}
+            onSave={(text, title) => addLibraryEntry(modal.category, text, title)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text) => openFloating({ kind: "library", category: modal.category, entry: null, text })}
+            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "library", category: modal.category, entry: null, text, title })}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
               ...flatCategories.map(c => ({ name: c, label: c, section: "flat", ...getCatColor(c, flatCategories) })),
@@ -3727,12 +4113,14 @@ export default function Planner() {
         </Modal>
       )}
       {modal?.type === "editLibrary" && (
-        <Modal onClose={() => setModal(null)}>
+        <Modal wide onClose={() => setModal(null)}>
           <NoteEntryForm
+            key={modal.entry.id}
             entry={modal.entry}
-            onSave={text => editLibraryEntry(modal.category, modal.entry.id, text)}
+            {...modalLinkProps(modal)}
+            onSave={(text, title) => editLibraryEntry(modal.category, modal.entry.id, text, title)}
             onCancel={() => setModal(null)}
-            onPopOut={isMobile ? undefined : (text) => openFloating({ kind: "library", category: modal.category, entry: modal.entry, text })}
+            onPopOut={isMobile ? undefined : (text, title) => openFloating({ kind: "library", category: modal.category, entry: modal.entry, text, title })}
             onDelete={() => deleteLibraryEntry(modal.category, modal.entry.id)}
             todoCategories={[
               ...PRIORITIES.map(p => ({ name: p, label: `⚡ ${p}`, section: "priority", ...priorityColors[p] })),
@@ -3746,6 +4134,26 @@ export default function Planner() {
               persist({ ...data, todos: newTodos });
             }}
           />
+        </Modal>
+      )}
+      {modal?.type === "createPage" && (
+        <Modal onClose={() => setModal(null)}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>Create page “{modal.title}”</div>
+            <div style={{ fontSize: 13, color: "#666663" }}>Which Library category should it go in?</div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {libraryCategories.map(c => {
+                const cc = getNoteCatColor(c, libraryCategories);
+                return (
+                  <button key={c} onClick={() => followLink({ ...modal.args, chosenCategory: c })}
+                    style={{ fontSize: 13, padding: "5px 12px", background: cc.bg, color: cc.text, borderColor: cc.text + "55", borderRadius: 6 }}>{c}</button>
+                );
+              })}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button onClick={() => setModal(null)}>Cancel</button>
+            </div>
+          </div>
         </Modal>
       )}
       {/* ═══ SEARCH ═══ */}
@@ -3774,10 +4182,24 @@ export default function Planner() {
             subtitle={p.kind === "note" ? `Notes · week of ${Number(wm)}/${Number(wd)}` : "Library"}
             accent={accent}
             initialText={p.initialText}
+            initialTitle={p.initialTitle}
             initialPos={p.initialPos}
+            docKey={p.kind + ":" + p.entryId}
+            linkExists={pageExists}
+            backlinks={(() => { const e = lookupEntry(p); return e ? getBacklinks(e.title, e.id) : []; })()}
+            onFollow={(t, nw) => followLink({
+              title: t, newWindow: nw, panelPid: nw ? null : p.pid, history: p.history || [],
+              from: lookupEntry(p) ? { kind: p.kind, category: p.category, weekKey: p.weekKey, entryId: p.entryId } : null,
+            })}
+            onOpenRef={(ref, nw) => openRef(ref, {
+              newWindow: nw, panelPid: nw ? null : p.pid, history: p.history || [],
+              from: lookupEntry(p) ? { kind: p.kind, category: p.category, weekKey: p.weekKey, entryId: p.entryId } : null,
+            })}
+            onBack={p.history && p.history.length ? () => goBack({ history: p.history, panelPid: p.pid }) : undefined}
+            backLabel={backLabelFor(p.history)}
             z={p.z}
             onFocus={() => { if (p.z !== zCounterRef.current) focusPanel(p.pid); }}
-            onSave={(text) => savePanel(p, text)}
+            onSave={(text, title) => savePanel(p, text, title)}
             onClose={() => closePanel(p.pid)}
             onDelete={p.isNew && !((p.kind === "note" ? (data.notes?.[p.weekKey]?.[p.category] || []) : (data.library?.[p.category] || [])).some(e => e.id === p.entryId))
               ? undefined
