@@ -772,6 +772,7 @@ function FormattedText({ children, onLink, linkExists, autoLinks, onAutoLink }) 
     });
   };
   const renderBlock = (line, i) => {
+    if (RULE_RE.test(line)) return <span style={{ display: "inline-block", width: "100%", borderTop: "1px solid #c9c7c0", verticalAlign: "middle", height: 0 }} />;
     const h = line.match(HEADING_RE);
     if (h) return <span style={{ fontWeight: 650, fontSize: h[1].length === 1 ? "1.25em" : h[1].length === 2 ? "1.12em" : "1.04em" }}>{renderLine(h[2], i)}</span>;
     const li = parseListLine(line);
@@ -1385,6 +1386,7 @@ const titleInputStyle = {
 //   - bullet   1. numbered     - [ ] task / - [x] done   (2 spaces per nesting level)
 const LIST_LINE_RE = /^( *)(?:([-*•])\s+(?:\[([ xX])\]\s+)?|(\d+)[.)]\s+)(.*)$/;
 const HEADING_RE = /^(#{1,3})\s+(.*)$/;
+const RULE_RE = /^\s*(?:-{3,}|_{3,}|\*{3,})\s*$/;   // a line of just --- is a horizontal line
 
 function inlineToNodes(str, marks = []) {
   const out = [];
@@ -1464,6 +1466,7 @@ function textToDoc(text) {
       }
       continue;
     }
+    if (RULE_RE.test(line)) { content.push({ type: "horizontalRule" }); i++; continue; }
     const h = line.match(HEADING_RE);
     if (h) {
       const inner = inlineToNodes(h[2]);
@@ -1521,6 +1524,7 @@ function docToText(doc) {
   const lines = [];
   (doc.content || []).forEach(node => {
     if (node.type === "heading") lines.push("#".repeat(node.attrs?.level || 1) + " " + inlineToText(node.content));
+    else if (node.type === "horizontalRule") lines.push("---");
     else if (node.type === "bulletList" || node.type === "orderedList" || node.type === "taskList") listToLines(node, 0, lines);
     else lines.push(inlineToText(node.content));
   });
@@ -1534,6 +1538,8 @@ const RICH_CSS = `
 .rt-editor h1 { font-size: 22px; font-weight: 650; line-height: 1.3; margin: 12px 0 4px; }
 .rt-editor h2 { font-size: 18px; font-weight: 650; line-height: 1.35; margin: 10px 0 2px; }
 .rt-editor h3 { font-size: 16px; font-weight: 650; line-height: 1.4; margin: 8px 0 2px; }
+.rt-editor hr { border: none; border-top: 1px solid #c9c7c0; margin: 12px 0; cursor: pointer; }
+.rt-editor hr.ProseMirror-selectednode { border-top-color: #378ADD; }
 .rt-editor > :first-child { margin-top: 0; }
 .rt-editor ul, .rt-editor ol { margin: 2px 0; padding-left: 1.5em; }
 .rt-editor li > p { margin: 0; }
@@ -1690,7 +1696,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
   const lastEmitted = useRef(value || "");
   const [extensions] = useState(() => [
     StarterKit.configure({
-      codeBlock: false, code: false, blockquote: false, horizontalRule: false,
+      codeBlock: false, code: false, blockquote: false,
       strike: false, italic: false, link: false,
       heading: { levels: [1, 2, 3] },
     }),
@@ -1748,6 +1754,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
       bold: run(c => c.toggleBold()),
       underline: run(c => c.toggleUnderline()),
       heading: run(c => c.toggleHeading({ level: 2 })),
+      rule: run(c => c.setHorizontalRule()),
       bullets: run(c => c.toggleBulletList()),
       numbers: run(c => c.toggleOrderedList()),
       tasks: run(c => c.toggleTaskList()),
@@ -1792,12 +1799,13 @@ function RichToolbar({ apiRef, compact, showLink }) {
       {btn("•", "bullets", "Bulleted list — or type “- ”", { fontSize: 15 })}
       {btn("1.", "numbers", "Numbered list — or type “1. ”")}
       {btn("☐", "tasks", "Checklist — or type “[ ] ”")}
+      {btn("—", "rule", "Horizontal line — or type “---”")}
       {showLink && btn("Link", "link", "Link the selected words, or unlink the word under the cursor (⌘K)", { fontSize: 12 })}
     </>
   );
 }
 
-function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAddTodo, onPopOut,
+function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAddTodo, onPopOut, titleLinked,
   linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel,
   linkCtx, autoLinksFor, onCreateLink, onFollowAuto,
   tabs, onTabSelect, onTabClose, onTabNew }) {
@@ -1856,7 +1864,8 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
         <input value={title} onChange={e => setTitle(e.target.value)}
           placeholder="Title (optional)" aria-label="Title"
           onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); apiRef.current?.focus("start"); } }}
-          style={{ ...titleInputStyle, flexBasis: 220 }} />
+          title={titleLinked ? "Other notes link to this page" : undefined}
+          style={{ ...titleInputStyle, flexBasis: 220, color: titleLinked ? "#2E7D32" : titleInputStyle.color }} />
         <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
           {onPopOut && (
             <button onClick={() => onPopOut(text, title, prefs)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
@@ -1979,7 +1988,7 @@ function FloatingNotePanel({
   onSave, onClose, onDelete, onFocus, todoCategories, onAddTodo,
   docKey, linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel,
   linkCtx, autoLinksFor, onCreateLink, onFollowAuto,
-  tabs, onTabSelect, onTabClose, onTabNew, initialSize, initialMinimized, onLayout,
+  tabs, onTabSelect, onTabClose, onTabNew, initialSize, initialMinimized, onLayout, titleLinked,
 }) {
   const [text, setText] = useState(initialText || "");
   const [pageTitle, setPageTitle] = useState(initialTitle || "");
@@ -2192,7 +2201,8 @@ function FloatingNotePanel({
             <input value={pageTitle} onChange={e => setPageTitle(e.target.value)} onBlur={flush}
               placeholder="Title (optional)" aria-label="Title"
               onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); apiRef.current?.focus("start"); } }}
-              style={{ ...titleInputStyle, fontSize: 16 }} />
+              title={titleLinked ? "Other notes link to this page" : undefined}
+              style={{ ...titleInputStyle, fontSize: 16, color: titleLinked ? "#2E7D32" : titleInputStyle.color }} />
           </div>
           <RichEditor value={text} onChange={setText} onBlur={flush} autoFocus apiRef={apiRef}
             linkExists={linkExists} linkVersion={linkVersion}
@@ -3502,6 +3512,7 @@ export default function Planner() {
     return { kind, category: m.category, entryId: m.entry?.id || null };
   };
   const modalLinkProps = (m) => ({
+    titleLinked: isLinkedPage(modalCtx(m).kind, m.entry),
     linkExists: pageExists,
     linkVersion,
     backlinks: m.entry ? getBacklinks(m.entry.title, m.entry.id) : [],
@@ -3521,6 +3532,18 @@ export default function Planner() {
   // Each card can be collapsed to just its title (the default). The choice is
   // remembered per card. Cards can be dragged to reorder them in a category.
   const isEntryCollapsed = (kind, entry) => entry.collapsed ?? true;
+  // Library pages that something links to (a ⌘K link or a [[title]]) show their title in green
+  const linkedPageIds = (() => {
+    const ids = new Set(linkRegistry.map(l => l.pageId).filter(Boolean));
+    const bracketTitles = new Set();
+    const scan = (e) => extractLinks(e.text).forEach(t => bracketTitles.add(normTitle(t)));
+    Object.values(data.library || {}).forEach(list => (list || []).forEach(scan));
+    Object.values(data.notes || {}).forEach(cats => Object.values(cats || {}).forEach(list => (list || []).forEach(scan)));
+    Object.values(data.library || {}).forEach(list => (list || []).forEach(e => { if (e.title && bracketTitles.has(normTitle(e.title))) ids.add(e.id); }));
+    return ids;
+  })();
+  const isLinkedPage = (kind, entry) => kind === "library" && !!entry && linkedPageIds.has(entry.id);
+  const LINKED_GREEN = "#2E7D32";
   const setEntryCollapsed = (kind, category, weekKey, entryId, value) => persistUpdate(d => {
     if (kind === "note") {
       const list = d.notes?.[weekKey]?.[category];
@@ -3531,27 +3554,101 @@ export default function Planner() {
     if (!list) return null;
     return { ...d, library: { ...d.library, [category]: list.map(e => (e.id === entryId ? { ...e, collapsed: value } : e)) } };
   });
-  const moveEntry = (kind, cat, weekKey, dragId, targetId, before) => persistUpdate(d => {
-    const list = kind === "note" ? d.notes?.[weekKey]?.[cat] : d.library?.[cat];
-    if (!list) return null;
-    const ordered = orderEntries(kind, list);
-    const moving = ordered.find(e => e.id === dragId);
-    if (!moving) return null;
-    const rest = ordered.filter(e => e.id !== dragId);
-    let idx = rest.findIndex(e => e.id === targetId);
-    if (idx === -1) return null;
-    if (!before) idx += 1;
-    rest.splice(idx, 0, moving);
-    const posOf = new Map(rest.map((e, i) => [e.id, i]));
-    const updated = list.map(e => ({ ...e, pos: posOf.get(e.id) }));
-    if (kind === "note") return { ...d, notes: { ...d.notes, [weekKey]: { ...d.notes[weekKey], [cat]: updated } } };
-    return { ...d, library: { ...d.library, [cat]: updated } };
+  // Move a card within its category, or into another one (targetId null = to the top)
+  const moveEntry = (kind, fromCat, toCat, weekKey, dragId, targetId, before) => {
+    persistUpdate(d => {
+      const getList = (c) => (kind === "note" ? d.notes?.[weekKey]?.[c] : d.library?.[c]) || [];
+      const source = getList(fromCat);
+      const moving = source.find(e => e.id === dragId);
+      if (!moving) return null;
+      const target = fromCat === toCat ? source : getList(toCat);
+      const rest = orderEntries(kind, target).filter(e => e.id !== dragId);
+      let idx = 0;
+      if (targetId) {
+        idx = rest.findIndex(e => e.id === targetId);
+        if (idx === -1) return null;
+        if (!before) idx += 1;
+      }
+      rest.splice(idx, 0, moving);
+      const posOf = new Map(rest.map((e, i) => [e.id, i]));
+      const newTarget = rest.map(e => ({ ...e, pos: posOf.get(e.id) }));
+      let next;
+      if (kind === "note") {
+        const wk = { ...d.notes[weekKey], [toCat]: newTarget };
+        if (fromCat !== toCat) wk[fromCat] = source.filter(e => e.id !== dragId);
+        next = { ...d, notes: { ...d.notes, [weekKey]: wk } };
+      } else {
+        const library = { ...d.library, [toCat]: newTarget };
+        if (fromCat !== toCat) library[fromCat] = source.filter(e => e.id !== dragId);
+        next = { ...d, library };
+      }
+      if (fromCat !== toCat) {
+        // open the category it landed in; links scoped to the old category follow the page
+        const key = kind === "note" ? "noteCollapsed" : "libraryCollapsed";
+        next[key] = { ...(d[key] || {}), [toCat]: false };
+        if (kind === "library" && (d.links || []).some(l => l.pageId === dragId && l.category === fromCat)) {
+          next.links = d.links.map(l => (l.pageId === dragId && l.category === fromCat ? { ...l, category: toCat } : l));
+        }
+      }
+      return next;
+    });
+    if (fromCat !== toCat) {
+      setFloatingNotes(list => list.map(p => {
+        if (!(p.tabs || []).some(t => t.kind === kind && t.entryId === dragId)) return p;
+        const tabs = p.tabs.map(t => (t.kind === kind && t.entryId === dragId ? { ...t, category: toCat } : t));
+        return { ...p, tabs, category: p.kind === kind && p.entryId === dragId ? toCat : p.category };
+      }));
+    }
+  };
+  // A category header accepts a card from another category (it goes to the top)
+  const categoryDropProps = (kind, cat, weekKey) => ({
+    onDragOver: e => {
+      const dr = cardDragRef.current;
+      if (!dr || dr.kind !== kind || dr.weekKey !== weekKey || dr.cat === cat) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const cur = cardDropRef.current;
+      if (!cur || cur.header !== cat) { cardDropRef.current = { header: cat }; setCardDrop({ header: cat }); }
+    },
+    onDrop: e => {
+      const dr = cardDragRef.current;
+      if (!dr || dr.kind !== kind || dr.weekKey !== weekKey || dr.cat === cat) return;
+      e.preventDefault();
+      moveEntry(kind, dr.cat, cat, weekKey, dr.id, null, true);
+      endCardDrag();
+    },
   });
+  const headerDropStyle = (cat) => (cardDrop && cardDrop.header === cat
+    ? { background: "#E6F1FB", boxShadow: "inset 0 0 0 1.5px #378ADD", borderRadius: 6 } : {});
+  // Expand / collapse every card in a category at once
+  const setAllCollapsed = (kind, cat, weekKey, value) => persistUpdate(d => {
+    if (kind === "note") {
+      const list = d.notes?.[weekKey]?.[cat];
+      if (!list) return null;
+      return { ...d, notes: { ...d.notes, [weekKey]: { ...d.notes[weekKey], [cat]: list.map(e => ({ ...e, collapsed: value })) } } };
+    }
+    const list = d.library?.[cat];
+    if (!list) return null;
+    return { ...d, library: { ...d.library, [cat]: list.map(e => ({ ...e, collapsed: value })) } };
+  });
+  const expandAllButton = (kind, cat, weekKey, entries) => {
+    if (!entries.length) return null;
+    const anyCollapsed = entries.some(e => isEntryCollapsed(kind, e));
+    return (
+      <button onClick={e => { e.stopPropagation(); setAllCollapsed(kind, cat, weekKey, !anyCollapsed); }}
+        title={anyCollapsed ? "Show every note in this category" : "Collapse every note to its title"}
+        data-expand-all={cat}
+        style={{ fontSize: 11, padding: "1px 7px", marginLeft: 10, border: "none", background: "transparent", color: "#999996", cursor: "pointer" }}
+        onMouseEnter={e => { e.currentTarget.style.color = "#444441"; }}
+        onMouseLeave={e => { e.currentTarget.style.color = "#999996"; }}
+      >{anyCollapsed ? "expand all" : "collapse all"}</button>
+    );
+  };
   const endCardDrag = () => { cardDragRef.current = null; cardDropRef.current = null; setCardDrag(null); setCardDrop(null); };
   const renderEntryCard = (kind, cat, weekKey, entry, cc) => {
     const collapsed = isEntryCollapsed(kind, entry);
     const label = entry.title || entryLabel(entry);
-    const sameList = (dr) => dr && dr.kind === kind && dr.cat === cat && dr.weekKey === weekKey && dr.id !== entry.id;
+    const sameList = (dr) => dr && dr.kind === kind && dr.weekKey === weekKey && dr.id !== entry.id;
     return (
       <div key={entry.id} data-entry-id={entry.id} data-collapsed={collapsed ? "1" : "0"}
         draggable={!isMobile}
@@ -3578,7 +3675,7 @@ export default function Planner() {
           const dr = cardDragRef.current, tgt = cardDropRef.current;
           if (!sameList(dr) || !tgt) return;
           e.preventDefault();
-          moveEntry(kind, cat, weekKey, dr.id, tgt.id, tgt.before);
+          moveEntry(kind, dr.cat, cat, weekKey, dr.id, tgt.id, tgt.before);
           endCardDrag();
         }}
         style={{
@@ -3614,7 +3711,7 @@ export default function Planner() {
         {collapsed ? (
           <div style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0 }}>
             <span style={{
-              fontSize: 14, fontWeight: entry.title ? 600 : 400, color: entry.title ? "#1a1a1a" : "#444441",
+              fontSize: 14, fontWeight: entry.title ? 600 : 400, color: isLinkedPage(kind, entry) ? LINKED_GREEN : entry.title ? "#1a1a1a" : "#444441",
               overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "0 1 auto", minWidth: 0,
             }}>{label}</span>
             <span style={{ fontSize: 11, color: cc.text, opacity: 0.7, whiteSpace: "nowrap", marginLeft: "auto" }}>
@@ -3625,7 +3722,8 @@ export default function Planner() {
         ) : (
           <>
             {entry.title && (
-              <div style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}>{entry.title}</div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: isLinkedPage(kind, entry) ? LINKED_GREEN : "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}
+                title={isLinkedPage(kind, entry) ? "Other notes link to this page" : undefined}>{entry.title}</div>
             )}
             {entry.text && (
               <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
@@ -4725,9 +4823,10 @@ export default function Planner() {
             const nestedHidden = (data.noteHiddenNested || {})[cat];
             return (
               <div key={cat} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24 }}>
-                <div onClick={() => toggleNoteCollapse(cat)} style={{
+                <div onClick={() => toggleNoteCollapse(cat)} data-cat-header={cat} {...categoryDropProps("note", cat, viewingMonday)} style={{
                   display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
                   padding: "6px 0", borderBottom: "0.5px solid #d4d3d0",
+                  ...headerDropStyle(cat),
                 }}>
                   <CollapseArrow collapsed={isCollapsed} />
                   <span style={{ fontSize: indent > 0 ? 13 : 14, fontWeight: 500, color: indent > 0 ? "#666663" : "#1a1a1a" }}>{cat}</span>
@@ -4736,6 +4835,7 @@ export default function Planner() {
                     background: "transparent", color: "#999996", cursor: "pointer",
                   }}>+</button>
                   <span style={{ fontSize: 11, color: "#999996", marginLeft: 4 }}>{entries.length}</span>
+                  {!isCollapsed && expandAllButton("note", cat, viewingMonday, entries)}
                   {children.length > 0 && (
                     <NestedToggle hidden={nestedHidden} count={children.length} onClick={() => toggleNoteHiddenNested(cat)} />
                   )}
@@ -4788,9 +4888,10 @@ export default function Planner() {
             const nestedHidden = (data.libraryHiddenNested || {})[cat];
             return (
               <div key={cat} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24 }}>
-                <div onClick={() => toggleLibraryCollapse(cat)} style={{
+                <div onClick={() => toggleLibraryCollapse(cat)} data-cat-header={cat} {...categoryDropProps("library", cat, null)} style={{
                   display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
                   padding: "6px 0", borderBottom: "0.5px solid #d4d3d0",
+                  ...headerDropStyle(cat),
                 }}>
                   <CollapseArrow collapsed={isCollapsed} />
                   <span style={{ fontSize: indent > 0 ? 13 : 14, fontWeight: 500, color: indent > 0 ? "#666663" : "#1a1a1a" }}>{cat}</span>
@@ -4799,6 +4900,7 @@ export default function Planner() {
                     background: "transparent", color: "#999996", cursor: "pointer",
                   }}>+</button>
                   <span style={{ fontSize: 11, color: "#999996", marginLeft: 4 }}>{entries.length}</span>
+                  {!isCollapsed && expandAllButton("library", cat, null, entries)}
                   {children.length > 0 && (
                     <NestedToggle hidden={nestedHidden} count={children.length} onClick={() => toggleLibraryHiddenNested(cat)} />
                   )}
@@ -5149,6 +5251,7 @@ export default function Planner() {
             initialPrefs={p.initialPrefs}
             initialPos={p.initialPos}
             initialSize={p.initialSize}
+            titleLinked={isLinkedPage(p.kind, lookupEntry(p))}
             initialMinimized={p.initialMinimized}
             onLayout={(chg) => updatePanel(p.pid, q => ({ ...q, ...chg }))}
             tabs={(p.tabs || []).map((t, i) => ({ key: t.kind + ":" + t.entryId, label: tabLabel(t), active: i === p.activeIdx }))}
