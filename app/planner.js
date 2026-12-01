@@ -1,6 +1,13 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
+import { useEditor, EditorContent, Extension } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import TaskList from "@tiptap/extension-task-list";
+import TaskItem from "@tiptap/extension-task-item";
+import { Placeholder } from "@tiptap/extensions";
+import { Plugin, PluginKey, TextSelection, Selection } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { loadPlannerData, savePlannerData } from '../lib/supabase';
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -585,7 +592,9 @@ function toggleLink(text, start, end) {
 function unlinkAll(text, title) {
   return text.replace(linkRegexFor(title), m => m.slice(2, -2).trim());
 }
-const entryLabel = (entry) => (entry?.title || (entry?.text || "").split("\n")[0].replace(/\*\*|__|\[\[|\]\]/g, "").slice(0, 40) || "Untitled");
+const entryLabel = (entry) => (entry?.title || (entry?.text || "").split("\n")[0]
+  .replace(/^#{1,3}\s+|^\s*(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
+  .replace(/\*\*|__|\[\[|\]\]/g, "").slice(0, 40) || "Untitled");
 
 // Under the editor: the page's outgoing links, and the pages that link here
 function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef }) {
@@ -688,13 +697,29 @@ function FormattedText({ children, onLink, linkExists }) {
       );
     });
   };
+  const renderBlock = (line, i) => {
+    const h = line.match(HEADING_RE);
+    if (h) return <span style={{ fontWeight: 650, fontSize: h[1].length === 1 ? "1.25em" : h[1].length === 2 ? "1.12em" : "1.04em" }}>{renderLine(h[2], i)}</span>;
+    const li = parseListLine(line);
+    if (!li) return renderLine(line, i);
+    const marker = li.type === "orderedList" ? `${li.num}. ` : li.type === "taskList" ? (li.checked ? "☑ " : "☐ ") : "•  ";
+    return (
+      <>
+        {" ".repeat(li.indent * 2)}
+        <span style={{ color: "#888885" }}>{marker}</span>
+        {li.checked
+          ? <span style={{ color: "#999996", textDecoration: "line-through" }}>{renderLine(li.body, i)}</span>
+          : renderLine(li.body, i)}
+      </>
+    );
+  };
   const lines = children.split("\n");
   return (
     <span>
       {lines.map((line, i) => (
         <span key={i}>
           {i > 0 && "\n"}
-          {renderLine(line, i)}
+          {renderBlock(line, i)}
         </span>
       ))}
     </span>
@@ -1270,60 +1295,393 @@ const titleInputStyle = {
   background: "transparent", padding: "4px 0", outline: "none", fontFamily: "inherit",
 };
 
+// ─── RICH TEXT ⇄ PLAIN TEXT ──────────────────────────────────────
+// Notes are still saved as plain text, so search, cards, export, to-dos and
+// links keep working. The editor converts on the way in and out:
+//   **bold**   __underline__   # Heading (## / ###)
+//   - bullet   1. numbered     - [ ] task / - [x] done   (2 spaces per nesting level)
+const LIST_LINE_RE = /^( *)(?:([-*•])\s+(?:\[([ xX])\]\s+)?|(\d+)[.)]\s+)(.*)$/;
+const HEADING_RE = /^(#{1,3})\s+(.*)$/;
+
+function inlineToNodes(str, marks = []) {
+  const out = [];
+  const re = /\*\*(.+?)\*\*|__(.+?)__/g;
+  let last = 0, m;
+  const pushText = (t) => { if (t) out.push(marks.length ? { type: "text", text: t, marks: marks.map(x => ({ type: x })) } : { type: "text", text: t }); };
+  while ((m = re.exec(str)) !== null) {
+    pushText(str.slice(last, m.index));
+    if (m[1] !== undefined) out.push(...inlineToNodes(m[1], marks.includes("bold") ? marks : [...marks, "bold"]));
+    else out.push(...inlineToNodes(m[2], marks.includes("underline") ? marks : [...marks, "underline"]));
+    last = re.lastIndex;
+  }
+  pushText(str.slice(last));
+  return out;
+}
+const para = (str) => {
+  const content = inlineToNodes(str);
+  return content.length ? { type: "paragraph", content } : { type: "paragraph" };
+};
+
+function parseListLine(line) {
+  const m = line.match(LIST_LINE_RE);
+  if (!m) return null;
+  const indent = m[1].length;
+  if (m[4] !== undefined) return { indent, type: "orderedList", num: Number(m[4]), body: m[5] };
+  if (m[3] !== undefined) return { indent, type: "taskList", checked: m[3].toLowerCase() === "x", body: m[5] };
+  return { indent, type: "bulletList", body: m[5] };
+}
+
+// Build one list (and its nested lists) from items[i…] at the given indent
+function buildList(items, i, indent) {
+  const type = items[i].type;
+  const list = { type, content: [] };
+  if (type === "orderedList" && items[i].num !== 1) list.attrs = { start: items[i].num };
+  while (i < items.length && items[i].indent >= indent) {
+    const it = items[i];
+    if (it.indent > indent) {
+      // deeper: nest under the previous item (or start an item to hold it)
+      let parent = list.content[list.content.length - 1];
+      if (!parent) { parent = { type: type === "taskList" ? "taskItem" : "listItem", content: [para("")] }; if (type === "taskList") parent.attrs = { checked: false }; list.content.push(parent); }
+      const [child, next] = buildList(items, i, it.indent);
+      parent.content.push(child);
+      i = next;
+      continue;
+    }
+    if (it.type !== type) break;
+    const node = { type: type === "taskList" ? "taskItem" : "listItem", content: [para(it.body)] };
+    if (type === "taskList") node.attrs = { checked: !!it.checked };
+    list.content.push(node);
+    i++;
+  }
+  return [list, i];
+}
+
+function textToDoc(text) {
+  const lines = (text || "").split("\n");
+  const content = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (parseListLine(line)) {
+      const items = [];
+      while (i < lines.length) {
+        const it = parseListLine(lines[i]);
+        if (!it) break;
+        items.push(it);
+        i++;
+      }
+      // normalise: the first item's indent is the base level
+      const base = items[0].indent;
+      items.forEach(it => { it.indent = Math.max(0, it.indent - base); });
+      let j = 0;
+      while (j < items.length) {
+        const [list, next] = buildList(items, j, items[j].indent);
+        content.push(list);
+        j = next;
+      }
+      continue;
+    }
+    const h = line.match(HEADING_RE);
+    if (h) {
+      const inner = inlineToNodes(h[2]);
+      content.push(inner.length ? { type: "heading", attrs: { level: h[1].length }, content: inner } : { type: "heading", attrs: { level: h[1].length } });
+    } else {
+      content.push(para(line));
+    }
+    i++;
+  }
+  if (!content.length) content.push({ type: "paragraph" });
+  return { type: "doc", content };
+}
+
+function inlineToText(nodes) {
+  let out = "";
+  let open = [];  // stack of open marks, outermost first
+  const MARK = { bold: "**", underline: "__" };
+  (nodes || []).forEach(n => {
+    if (n.type === "hardBreak") { while (open.length) out += MARK[open.pop()]; out += "\n"; return; }
+    if (n.type !== "text") return;
+    const want = (n.marks || []).map(m => m.type).filter(t => MARK[t]);
+    let keep = 0;
+    while (keep < open.length && want.includes(open[keep])) keep++;
+    while (open.length > keep) out += MARK[open.pop()];
+    want.forEach(t => { if (!open.includes(t)) { out += MARK[t]; open.push(t); } });
+    out += n.text;
+  });
+  while (open.length) out += MARK[open.pop()];
+  return out;
+}
+
+function listToLines(list, indent, lines) {
+  const pad = "  ".repeat(indent);
+  let num = list.attrs?.start ?? 1;
+  (list.content || []).forEach(item => {
+    const marker = list.type === "orderedList" ? `${num++}. `
+      : list.type === "taskList" ? (item.attrs?.checked ? "- [x] " : "- [ ] ")
+      : "- ";
+    let first = true;
+    (item.content || []).forEach(child => {
+      if (child.type === "bulletList" || child.type === "orderedList" || child.type === "taskList") {
+        if (first) { lines.push(pad + marker); first = false; }
+        listToLines(child, indent + 1, lines);
+      } else {
+        const t = inlineToText(child.content);
+        if (first) { lines.push(pad + marker + t); first = false; }
+        else lines.push(pad + "  " + t);
+      }
+    });
+    if (first) lines.push(pad + marker);
+  });
+}
+
+function docToText(doc) {
+  const lines = [];
+  (doc.content || []).forEach(node => {
+    if (node.type === "heading") lines.push("#".repeat(node.attrs?.level || 1) + " " + inlineToText(node.content));
+    else if (node.type === "bulletList" || node.type === "orderedList" || node.type === "taskList") listToLines(node, 0, lines);
+    else lines.push(inlineToText(node.content));
+  });
+  return lines.join("\n");
+}
+
+// ─── RICH EDITOR ─────────────────────────────────────────────────
+const RICH_CSS = `
+.rt-editor { outline: none; font-size: 15px; line-height: 1.65; color: #1a1a1a; min-height: 100%; white-space: pre-wrap; overflow-wrap: break-word; }
+.rt-editor p { margin: 0; }
+.rt-editor h1 { font-size: 22px; font-weight: 650; line-height: 1.3; margin: 12px 0 4px; }
+.rt-editor h2 { font-size: 18px; font-weight: 650; line-height: 1.35; margin: 10px 0 2px; }
+.rt-editor h3 { font-size: 16px; font-weight: 650; line-height: 1.4; margin: 8px 0 2px; }
+.rt-editor > :first-child { margin-top: 0; }
+.rt-editor ul, .rt-editor ol { margin: 2px 0; padding-left: 1.5em; }
+.rt-editor li > p { margin: 0; }
+.rt-editor ul[data-type="taskList"] { list-style: none; padding-left: 0.15em; }
+.rt-editor ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 0.5em; }
+.rt-editor ul[data-type="taskList"] li > label { flex: 0 0 auto; user-select: none; padding-top: 0.22em; }
+.rt-editor ul[data-type="taskList"] li > div { flex: 1 1 auto; min-width: 0; }
+.rt-editor ul[data-type="taskList"] li[data-checked="true"] > div > p { color: #999996; text-decoration: line-through; }
+.rt-editor ul[data-type="taskList"] input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; }
+.rt-editor .wiki-link { color: #185FA5; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.rt-editor .wiki-missing { color: #888885; text-decoration-style: dashed; }
+.rt-editor p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: #b4b2a9; float: left; height: 0; pointer-events: none; }
+`;
+
+// [[links]] are plain text in the document; this draws them as links and
+// makes them clickable (click = open here, ⌘-click = separate window,
+// Alt-click = put the cursor inside to edit the words).
+const wikiKey = new PluginKey("wikiLinks");
+function buildWikiDecos(doc, getOpts) {
+  const decos = [];
+  const exists = getOpts().linkExists;
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    const text = node.textBetween(0, node.content.size, undefined, "￼");
+    for (const m of text.matchAll(WIKI_RE)) {
+      const title = m[1].trim();
+      const from = pos + 1 + m.index;
+      const ok = exists ? exists(title) : true;
+      decos.push(Decoration.inline(from, from + m[0].length, {
+        class: ok ? "wiki-link" : "wiki-link wiki-missing",
+        "data-wiki": title,
+        title: ok ? "Click to open · ⌘-click: separate window · Alt-click: edit the words" : "Click to create this page · Alt-click: edit the words",
+      }));
+    }
+    return false;
+  });
+  return DecorationSet.create(doc, decos);
+}
+function wikiLinkExtension(getOpts) {
+  const hit = (event) => {
+    if (event.altKey || event.shiftKey || !getOpts().onLinkClick) return null;
+    return event.target && event.target.closest ? event.target.closest("[data-wiki]") : null;
+  };
+  return Extension.create({
+    name: "wikiLinks",
+    addProseMirrorPlugins() {
+      return [new Plugin({
+        key: wikiKey,
+        state: {
+          init: (_, state) => buildWikiDecos(state.doc, getOpts),
+          apply: (tr, old, _o, next) => (tr.docChanged || tr.getMeta(wikiKey) ? buildWikiDecos(next.doc, getOpts) : old),
+        },
+        props: {
+          decorations: (state) => wikiKey.getState(state),
+          handleDOMEvents: {
+            mousedown: (view, event) => { if (!hit(event)) return false; event.preventDefault(); return true; },
+            click: (view, event) => {
+              const el = hit(event);
+              if (!el) return false;
+              event.preventDefault();
+              getOpts().onLinkClick(el.getAttribute("data-wiki"), event.metaKey || event.ctrlKey);
+              return true;
+            },
+          },
+        },
+      })];
+    },
+  });
+}
+
+// ⌘K: unlink if the cursor is on a [[link]], otherwise link the selection.
+function toggleWikiLinkInView(view) {
+  const { state } = view;
+  const { from, to, empty, $from, $to } = state.selection;
+  if (!$from.sameParent($to) || !$from.parent.isTextblock) return false;
+  const block = $from.parent, start = $from.start();
+  const text = block.textBetween(0, block.content.size, undefined, "￼");
+  const a0 = from - start, b0 = to - start;
+  for (const m of text.matchAll(WIKI_RE)) {
+    const ms = m.index, me = ms + m[0].length;
+    if (a0 >= ms && a0 <= me && b0 <= me) {
+      view.dispatch(state.tr.delete(start + me - 2, start + me).delete(start + ms, start + ms + 2));
+      return true;
+    }
+  }
+  if (empty) return false;
+  let a = a0, b = b0;
+  while (a < b && /\s/.test(text[a])) a++;
+  while (b > a && /\s/.test(text[b - 1])) b--;
+  const sel = text.slice(a, b);
+  if (!sel || /[\[\]￼]/.test(sel)) return false;
+  const tr = state.tr
+    .insert(start + b, state.schema.text("]]"))     // brackets carry no bold/underline
+    .insert(start + a, state.schema.text("[["));
+  tr.setSelection(TextSelection.create(tr.doc, start + a + 2, start + b + 2));
+  view.dispatch(tr);
+  return true;
+}
+
+// Focus right away (Tiptap's own focus waits a frame, which drops the first
+// keystrokes when you start typing the moment a note opens)
+function focusEditorNow(ed, where) {
+  if (!ed || ed.isDestroyed) return;
+  ed.view.focus();
+  const sel = where === "start" ? Selection.atStart(ed.state.doc) : Selection.atEnd(ed.state.doc);
+  ed.view.dispatch(ed.state.tr.setSelection(sel).scrollIntoView());
+}
+
+// Plain-text value in, plain-text value out. `apiRef` gets toolbar actions.
+function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, linkExists, onLinkClick, linkVersion, className, style }) {
+  const optsRef = useRef({});
+  optsRef.current = { linkExists, onLinkClick, onChange, onBlur };
+  const lastEmitted = useRef(value || "");
+  const [extensions] = useState(() => [
+    StarterKit.configure({
+      codeBlock: false, code: false, blockquote: false, horizontalRule: false,
+      strike: false, italic: false, link: false,
+      heading: { levels: [1, 2, 3] },
+    }),
+    TaskList,
+    TaskItem.configure({ nested: true }),
+    Placeholder.configure({ placeholder: placeholder || "Write your thoughts..." }),
+    wikiLinkExtension(() => optsRef.current),
+  ]);
+  const editor = useEditor({
+    extensions,
+    content: textToDoc(value || ""),
+    // Editors only appear after the planner has loaded in the browser, so
+    // create them on the first render (no server rendering to worry about).
+    immediatelyRender: typeof window !== "undefined",
+    editorProps: {
+      attributes: { class: "rt-editor", spellcheck: "true" },
+      handleKeyDown: (view, event) => {
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+          if (optsRef.current.onLinkClick && toggleWikiLinkInView(view)) { event.preventDefault(); return true; }
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      const t = docToText(ed.getJSON());
+      lastEmitted.current = t;
+      optsRef.current.onChange && optsRef.current.onChange(t);
+    },
+    onBlur: () => { optsRef.current.onBlur && optsRef.current.onBlur(); },
+  });
+
+  // Value replaced from outside (navigated to another page, unlinked via a chip…)
+  useEffect(() => {
+    if (!editor) return;
+    const v = value || "";
+    if (v !== lastEmitted.current) {
+      lastEmitted.current = v;
+      editor.commands.setContent(textToDoc(v), { emitUpdate: false });
+    }
+  }, [value, editor]);
+
+  // Re-draw links when pages are created / renamed
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(wikiKey, true));
+  }, [linkVersion, editor]);
+
+  useLayoutEffect(() => {
+    if (editor && autoFocus) focusEditorNow(editor, "end");
+  }, [editor]);  // eslint-disable-line react-hooks/exhaustive-deps
+
+  useLayoutEffect(() => {
+    if (!apiRef) return;
+    const run = (fn) => () => { if (editor && !editor.isDestroyed) fn(editor.chain().focus()).run(); };
+    apiRef.current = {
+      bold: run(c => c.toggleBold()),
+      underline: run(c => c.toggleUnderline()),
+      heading: run(c => c.toggleHeading({ level: 2 })),
+      bullets: run(c => c.toggleBulletList()),
+      numbers: run(c => c.toggleOrderedList()),
+      tasks: run(c => c.toggleTaskList()),
+      link: () => { if (!editor || editor.isDestroyed) return false; editor.commands.focus(); return toggleWikiLinkInView(editor.view); },
+      focus: (where) => focusEditorNow(editor, where || "end"),
+      selectedText: () => {
+        if (!editor || editor.isDestroyed) return "";
+        const { from, to } = editor.state.selection;
+        return from === to ? "" : editor.state.doc.textBetween(from, to, "\n");
+      },
+    };
+  }, [editor, apiRef]);
+
+  return (
+    <div className={className} style={style}
+      onMouseDown={e => {
+        // clicking the empty area below the text focuses the end of the note
+        if (editor && e.target === e.currentTarget) { e.preventDefault(); focusEditorNow(editor, "end"); }
+      }}>
+      <style>{RICH_CSS}</style>
+      <EditorContent editor={editor} style={{ minHeight: "100%" }} />
+    </div>
+  );
+}
+
+// Formatting buttons shared by the note window and the floating panels
+function RichToolbar({ apiRef, compact, showLink }) {
+  const base = compact
+    ? { fontSize: 13, lineHeight: 1, padding: "3px 6px", border: "1px solid transparent", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit" }
+    : { fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit", lineHeight: 1.3 };
+  const btn = (label, action, title, extra = {}) => (
+    <button key={title} onMouseDown={e => e.preventDefault()} onClick={() => apiRef.current && apiRef.current[action]()}
+      title={title} style={{ ...base, ...extra }}
+      onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
+      onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}>{label}</button>
+  );
+  return (
+    <>
+      {btn("B", "bold", "Bold (⌘B)", { fontWeight: 700 })}
+      {btn("U", "underline", "Underline (⌘U)", { textDecoration: "underline" })}
+      {btn("H", "heading", "Heading", { fontWeight: 650 })}
+      {btn("•", "bullets", "Bulleted list — or type “- ”", { fontSize: 15 })}
+      {btn("1.", "numbers", "Numbered list — or type “1. ”")}
+      {btn("☐", "tasks", "Checklist — or type “[ ] ”")}
+      {showLink && btn("[[ ]]", "link", "Link / unlink — select text first (⌘K)", { fontSize: 12 })}
+    </>
+  );
+}
+
 function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAddTodo, onPopOut,
-  linkExists, backlinks, onFollow, onOpenRef, onBack, backLabel }) {
+  linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel }) {
   const [text, setText] = useState(entry?.text || "");
   const [title, setTitle] = useState(entry?.title || "");
   const [todoPicker, setTodoPicker] = useState(null);
   const [todoConfirm, setTodoConfirm] = useState(null);
-  const textRef = useRef(null);
-  useEffect(() => {
-    if (textRef.current) textRef.current.focus();
-  }, []);
-  const wrapSelection = (marker) => {
-    const ta = textRef.current;
-    if (!ta) return;
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    if (start === end) return;
-    const selected = text.slice(start, end);
-    const before = text.slice(0, start);
-    const after = text.slice(end);
-    if (before.endsWith(marker) && after.startsWith(marker)) {
-      const newText = before.slice(0, -marker.length) + selected + after.slice(marker.length);
-      setText(newText);
-      setTimeout(() => { ta.selectionStart = start - marker.length; ta.selectionEnd = end - marker.length; ta.focus(); }, 0);
-    } else {
-      const newText = before + marker + selected + marker + after;
-      setText(newText);
-      setTimeout(() => { ta.selectionStart = start + marker.length; ta.selectionEnd = end + marker.length; ta.focus(); }, 0);
-    }
-  };
-  const applyToggleLink = () => {
-    const ta = textRef.current;
-    if (!ta) return false;
-    const r = toggleLink(text, ta.selectionStart, ta.selectionEnd);
-    if (!r) return false;
-    setText(r.text);
-    setTimeout(() => { ta.focus(); ta.selectionStart = r.start; ta.selectionEnd = r.end; }, 0);
-    return true;
-  };
-  const onTextKeyDown = (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && onFollow) {
-      if (applyToggleLink()) { e.preventDefault(); e.stopPropagation(); }
-    }
-  };
-  // ⌘-click a [[link]] in the text opens it in a separate window
-  const onTextClick = (e) => {
-    if (!(e.metaKey || e.ctrlKey) || !onFollow) return;
-    const hit = linkAtPos(text, e.currentTarget.selectionStart);
-    if (hit) { e.preventDefault(); onFollow(hit.title, true, text, title); }
-  };
+  const apiRef = useRef(null);
   const handleCreateTodo = () => {
-    if (!textRef.current) return;
-    const start = textRef.current.selectionStart;
-    const end = textRef.current.selectionEnd;
-    const selected = start !== end ? text.slice(start, end).trim() : "";
+    const selected = (apiRef.current?.selectedText() || "").trim();
     const todoText = (selected || text.trim()).replace(/\*\*/g, "").replace(/__/g, "");
     if (todoText) setTodoPicker({ text: todoText });
   };
@@ -1343,12 +1701,12 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
           background: "transparent", color: "#185FA5", border: "none", cursor: "pointer",
         }}>← {backLabel || "Back"}</button>
       )}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px 12px", flexWrap: "wrap" }}>
         <input value={title} onChange={e => setTitle(e.target.value)}
           placeholder="Title (optional)" aria-label="Title"
-          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); textRef.current?.focus(); } }}
-          style={titleInputStyle} />
-        <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0 }}>
+          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); apiRef.current?.focus("start"); } }}
+          style={{ ...titleInputStyle, flexBasis: 220 }} />
+        <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
           {onPopOut && (
             <button onClick={() => onPopOut(text, title)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
               fontSize: 12, padding: "2px 8px", border: "1px solid #d4d3d0", marginRight: 6,
@@ -1359,39 +1717,16 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
               onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
             >⧉ Pop out</button>
           )}
-          <button onMouseDown={e => e.preventDefault()} onClick={() => wrapSelection("**")} title="Bold — select text first" style={{
-            fontSize: 13, fontWeight: 700, padding: "2px 8px", border: "1px solid #d4d3d0",
-            background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
-            fontFamily: "inherit", lineHeight: 1.3,
-          }}
-            onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
-            onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
-          >B</button>
-          <button onMouseDown={e => e.preventDefault()} onClick={() => wrapSelection("__")} title="Underline — select text first" style={{
-            fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0",
-            background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
-            fontFamily: "inherit", lineHeight: 1.3, textDecoration: "underline",
-          }}
-            onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
-            onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
-          >U</button>
-          {onFollow && (
-            <button onMouseDown={e => e.preventDefault()} onClick={applyToggleLink} title="Link / unlink — select text first (⌘K)" style={{
-              fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0",
-              background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
-              fontFamily: "inherit", lineHeight: 1.3,
-            }}
-              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
-              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
-            >[[ ]]</button>
-          )}
+          <RichToolbar apiRef={apiRef} showLink={!!onFollow} />
         </div>
       </div>
-      <textarea ref={textRef} placeholder="Write your thoughts..." value={text}
-        onKeyDown={onTextKeyDown} onClick={onTextClick}
-        onChange={e => setText(e.target.value)}
-        style={{ fontSize: 15, padding: "12px 14px", minHeight: "min(52vh, 560px)", resize: "vertical", lineHeight: 1.65,
-          borderRadius: 8, border: "1px solid #d4d3d0", fontFamily: "inherit" }} />
+      <RichEditor value={text} onChange={setText} autoFocus apiRef={apiRef}
+        linkExists={linkExists} linkVersion={linkVersion}
+        onLinkClick={onFollow ? (t, nw) => onFollow(t, nw, text, title) : undefined}
+        style={{
+          padding: "12px 14px", minHeight: "min(52vh, 560px)", maxHeight: "70vh", overflowY: "auto",
+          resize: "vertical", borderRadius: 8, border: "1px solid #d4d3d0", background: "#ffffff", cursor: "text",
+        }} />
       {onFollow && (
         <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
           onFollow={(t, nw) => onFollow(t, nw, text, title)}
@@ -1484,7 +1819,7 @@ function defaultPanelSize() {
 function FloatingNotePanel({
   title, subtitle, accent, initialText, initialTitle, initialPos, z,
   onSave, onClose, onDelete, onFocus, todoCategories, onAddTodo,
-  docKey, linkExists, backlinks, onFollow, onOpenRef, onBack, backLabel,
+  docKey, linkExists, linkVersion, backlinks, onFollow, onOpenRef, onBack, backLabel,
 }) {
   const [text, setText] = useState(initialText || "");
   const [pageTitle, setPageTitle] = useState(initialTitle || "");
@@ -1494,7 +1829,7 @@ function FloatingNotePanel({
   const [status, setStatus] = useState("");
   const [todoPicker, setTodoPicker] = useState(null);
   const [todoConfirm, setTodoConfirm] = useState(null);
-  const textRef = useRef(null);
+  const apiRef = useRef(null);
   // Title + body compared together so either one changing triggers a save
   const snapshot = (tl, tx) => tl.trim() + "\u0000" + tx.trim();
   const valRef = useRef({ text, title: pageTitle });
@@ -1531,21 +1866,11 @@ function FloatingNotePanel({
     setPageTitle(tl);
     setStatus("");
     setTodoPicker(null);
-    setTimeout(() => textRef.current?.focus(), 0);
+    setTimeout(() => apiRef.current?.focus("start"), 0);
   }, [docKey]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   // Leave this page: save it first, then let the parent navigate
   const leaveThen = (fn) => { saveNow(); fn(); };
-
-  const applyToggleLink = () => {
-    const ta = textRef.current;
-    if (!ta) return false;
-    const r = toggleLink(text, ta.selectionStart, ta.selectionEnd);
-    if (!r) return false;
-    setText(r.text);
-    setTimeout(() => { ta.focus(); ta.selectionStart = r.start; ta.selectionEnd = r.end; }, 0);
-    return true;
-  };
 
   // Debounced autosave while typing
   useEffect(() => {
@@ -1561,8 +1886,6 @@ function FloatingNotePanel({
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [saveNow]);
-
-  useEffect(() => { textRef.current?.focus(); }, []);
 
   const handleClose = () => { saveNow(); onClose(); };
 
@@ -1604,25 +1927,8 @@ function FloatingNotePanel({
     window.addEventListener("pointerup", up);
   };
 
-  const wrapSelection = (marker) => {
-    const ta = textRef.current;
-    if (!ta) return;
-    const start = ta.selectionStart, end = ta.selectionEnd;
-    if (start === end) return;
-    const selected = text.slice(start, end), before = text.slice(0, start), after = text.slice(end);
-    if (before.endsWith(marker) && after.startsWith(marker)) {
-      setText(before.slice(0, -marker.length) + selected + after.slice(marker.length));
-      setTimeout(() => { ta.selectionStart = start - marker.length; ta.selectionEnd = end - marker.length; ta.focus(); }, 0);
-    } else {
-      setText(before + marker + selected + marker + after);
-      setTimeout(() => { ta.selectionStart = start + marker.length; ta.selectionEnd = end + marker.length; ta.focus(); }, 0);
-    }
-  };
-
   const handleCreateTodo = () => {
-    const ta = textRef.current;
-    if (!ta) return;
-    const selected = ta.selectionStart !== ta.selectionEnd ? text.slice(ta.selectionStart, ta.selectionEnd).trim() : "";
+    const selected = (apiRef.current?.selectedText() || "").trim();
     const todoText = (selected || text.trim()).replace(/\*\*/g, "").replace(/__/g, "");
     if (todoText) setTodoPicker({ text: todoText });
   };
@@ -1651,7 +1957,7 @@ function FloatingNotePanel({
       }}>
         <div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: accent.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {minimized ? (pageTitle.trim() || text.trim().split("\n")[0].replace(/\*\*|__/g, "") || title) : title}
+            {minimized ? (pageTitle.trim() || entryLabel({ text }) || title) : title}
           </div>
           <div style={{ fontSize: 10, color: "#999996", whiteSpace: "nowrap" }}>
             {minimized ? title : subtitle}
@@ -1661,9 +1967,7 @@ function FloatingNotePanel({
         </div>
         {!minimized && (
           <>
-            <button onMouseDown={e => e.preventDefault()} onClick={() => wrapSelection("**")} title="Bold" style={{ ...iconBtn, fontWeight: 700 }}>B</button>
-            <button onMouseDown={e => e.preventDefault()} onClick={() => wrapSelection("__")} title="Underline" style={{ ...iconBtn, textDecoration: "underline" }}>U</button>
-            <button onMouseDown={e => e.preventDefault()} onClick={applyToggleLink} title="Link / unlink — select text first (⌘K)" style={{ ...iconBtn, fontSize: 12 }}>[[ ]]</button>
+            <RichToolbar apiRef={apiRef} compact showLink={!!onFollow} />
           </>
         )}
         <button onClick={() => { saveNow(); setMinimized(m => !m); }} title={minimized ? "Expand" : "Minimize"} style={iconBtn}>{minimized ? "▢" : "–"}</button>
@@ -1682,29 +1986,13 @@ function FloatingNotePanel({
           <div style={{ padding: "8px 14px 0", flexShrink: 0, display: "flex" }}>
             <input value={pageTitle} onChange={e => setPageTitle(e.target.value)} onBlur={flush}
               placeholder="Title (optional)" aria-label="Title"
-              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); textRef.current?.focus(); } }}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); apiRef.current?.focus("start"); } }}
               style={{ ...titleInputStyle, fontSize: 16 }} />
           </div>
-          <textarea
-            ref={textRef}
-            value={text}
-            placeholder="Write your thoughts..."
-            onChange={e => setText(e.target.value)}
-            onKeyDown={e => {
-              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && applyToggleLink()) { e.preventDefault(); e.stopPropagation(); }
-            }}
-            onClick={e => {
-              if (!(e.metaKey || e.ctrlKey)) return;
-              const hit = linkAtPos(text, e.currentTarget.selectionStart);
-              if (hit) { e.preventDefault(); leaveThen(() => onFollow(hit.title, true)); }
-            }}
-            onBlur={flush}
-            style={{
-              flex: 1, minHeight: 0, width: "100%", resize: "none",
-              border: "none", borderRadius: 0, outline: "none",
-              padding: "10px 14px", fontSize: 15, lineHeight: 1.65, fontFamily: "inherit",
-            }}
-          />
+          <RichEditor value={text} onChange={setText} onBlur={flush} autoFocus apiRef={apiRef}
+            linkExists={linkExists} linkVersion={linkVersion}
+            onLinkClick={onFollow ? (t, nw) => leaveThen(() => onFollow(t, nw)) : undefined}
+            style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px 14px", cursor: "text" }} />
           {(extractLinks(text).length > 0 || (backlinks && backlinks.length > 0)) && (
             <div style={{ padding: "8px 12px", borderTop: "1px solid #eeede9", flexShrink: 0, maxHeight: 110, overflowY: "auto" }}>
               <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
@@ -2556,6 +2844,7 @@ export default function Planner() {
     return null;
   };
   const pageExists = (t) => !!findLibraryPage(data, t);
+  const linkVersion = Object.values(data.library || {}).map(list => list.map(e => normTitle(e.title)).join("|")).join("||");
 
   // Every Library page / note whose text links to this title
   const getBacklinks = (title, selfId) => {
@@ -2647,6 +2936,7 @@ export default function Planner() {
   };
   const modalLinkProps = (m) => ({
     linkExists: pageExists,
+    linkVersion,
     backlinks: m.entry ? getBacklinks(m.entry.title, m.entry.id) : [],
     onFollow: (t, nw, text, title) => followLink({ title: t, from: leaveModal(m, text, title), newWindow: nw, history: m.history || [] }),
     onOpenRef: (ref, nw, text, title) => openRef(ref, { newWindow: nw, from: leaveModal(m, text, title), history: m.history || [] }),
@@ -4186,6 +4476,7 @@ export default function Planner() {
             initialPos={p.initialPos}
             docKey={p.kind + ":" + p.entryId}
             linkExists={pageExists}
+            linkVersion={linkVersion}
             backlinks={(() => { const e = lookupEntry(p); return e ? getBacklinks(e.title, e.id) : []; })()}
             onFollow={(t, nw) => followLink({
               title: t, newWindow: nw, panelPid: nw ? null : p.pid, history: p.history || [],
