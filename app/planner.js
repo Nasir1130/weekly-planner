@@ -4317,8 +4317,9 @@ export default function Planner() {
       return override ? { ...it, ...override } : it;
     }));
     const isItemSkipped = (item) => item.skipDates && item.skipDates.includes(wkMonday);
-    const fontSize = compact ? 13 : 15;
-    const timeFontSize = compact ? 13 : 15;
+    // Day view: events a step larger than the day's to-dos so they stand out
+    const fontSize = compact ? 13 : 18;
+    const timeFontSize = compact ? 13 : 18;
     return (
       <div key={day}
         onDragOver={e => handlePlanDragOver(e, day, wkMonday, null)}
