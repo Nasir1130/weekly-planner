@@ -11,7 +11,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { loadPlannerData, savePlannerData } from '../lib/supabase';
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const PRIORITIES = ["Very High", "High", "Med", "Low"];
+const PRIORITIES = ["High", "Low"];   // the Inbox's two levels (older data: Very High → High, Med → Low)
 const DEFAULT_FLAT_CATEGORIES = ["School", "Friends", "Buy"];
 const DEFAULT_NOTE_CATEGORIES = ["Daily Thoughts", "Projects", "Dreams"];
 const RECURRENCE_OPTIONS = ["none", "weekly", "biweekly"];
@@ -19,7 +19,7 @@ const EVENT_CATEGORIES = ["Client", "Class", "Personal"];
 const EVENT_CAT_COLORS = {
   Client: { text: "#185FA5", light: "#E6F1FB" },
   Class: { text: "#0F6E56", light: "#E1F5EE" },
-  Personal: { text: "#1a1a1a", light: "#f2f1ee" },
+  Personal: { text: "#2B2B2B", light: "#f2f1ee" },
 };
 
 const FLAT_CAT_PALETTE = [
@@ -343,8 +343,8 @@ function getHiddenSet(categories, indents, hiddenNested) {
 function NestedToggle({ hidden, count, onClick }) {
   return (
     <button onClick={e => { e.stopPropagation(); onClick(); }} style={{
-      fontSize: 10, padding: "1px 7px", marginLeft: 6,
-      background: "transparent", color: "#999996", borderColor: "#d4d3d0",
+      fontSize: 12, padding: "1px 7px", marginLeft: 6,
+      background: "transparent", color: "#999996", borderColor: "#DDD7CC",
       borderRadius: 10, cursor: "pointer", whiteSpace: "nowrap",
     }}
       onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
@@ -392,7 +392,10 @@ async function loadData() {
         ...def,
         ...data,
         todos: {
-          priority: { ...def.todos.priority, ...(data.todos?.priority || {}) },
+          priority: (() => {
+            const op = data.todos?.priority || {};
+            return { High: [...(op["Very High"] || []), ...(op.High || [])], Low: [...(op.Med || []), ...(op.Low || [])] };
+          })(),
           flat: { ...def.todos.flat, ...(data.todos?.flat || {}) },
         },
         // Migration: derive flatCategories from existing flat keys if not present
@@ -461,7 +464,7 @@ function Modal({ children, onClose, wide }) {
       padding: "1rem",
     }} onMouseDown={handleMouseDown}>
       <div onMouseDown={e => e.stopPropagation()} style={{
-        background: "#f5f5f4",
+        background: "#FAF8F5",
         border: "1px solid #b4b2a9",
         borderRadius: "12px",
         padding: "1.5rem", width: "100%", maxWidth: wide ? 980 : 640,
@@ -475,10 +478,48 @@ function Modal({ children, onClose, wide }) {
   );
 }
 
+// A category name you can rename in place: click the ✎ (or double-click the name)
+function InlineName({ value, onRename, style }) {
+  const [editing, setEditing] = useState(false);
+  const [v, setV] = useState(value);
+  const [bad, setBad] = useState(false);
+  useEffect(() => { if (!editing) setV(value); }, [value, editing]);
+  const stop = (e) => e.stopPropagation();
+  const commit = (fromBlur) => {
+    const t = v.trim();
+    if (!t || t === value) { setEditing(false); setV(value); setBad(false); return; }
+    if (onRename(t) === false) {
+      if (fromBlur) { setEditing(false); setV(value); setBad(false); } else setBad(true);
+      return;
+    }
+    setEditing(false);
+  };
+  if (editing) {
+    return (
+      <input autoFocus value={v} data-rename-input="" aria-label="Category name"
+        title={bad ? "That name is already used" : "Enter to save · Esc to cancel"}
+        onClick={stop} onMouseDown={stop} onDoubleClick={stop}
+        onChange={e => { setV(e.target.value); setBad(false); }}
+        onKeyDown={e => { e.stopPropagation(); if (e.key === "Enter") commit(false); if (e.key === "Escape") { setEditing(false); setV(value); setBad(false); } }}
+        onBlur={() => commit(true)}
+        style={{ ...style, padding: "1px 6px", minWidth: 140, border: bad ? "1px solid #E24B4A" : "1px solid #85B7EB", borderRadius: 4, background: "#FFFDFA", fontFamily: "inherit" }} />
+    );
+  }
+  return (
+    <>
+      <span style={style} data-cat-name={value}>{value}</span>
+      <button onClick={e => { e.stopPropagation(); setEditing(true); }} onMouseDown={stop} title="Rename" aria-label={`Rename ${value}`}
+        style={{ fontSize: 12, lineHeight: 1, padding: "1px 4px", marginLeft: 3, border: "none", background: "transparent", color: "#c9c7c0", cursor: "pointer" }}
+        onMouseEnter={e => { e.currentTarget.style.color = "#666663"; }}
+        onMouseLeave={e => { e.currentTarget.style.color = "#c9c7c0"; }}>✎</button>
+    </>
+  );
+}
+
 function CollapseArrow({ collapsed }) {
   return (
     <span style={{
-      display: "inline-block", fontSize: 11, color: "#999996",
+      display: "inline-block", fontSize: 12, color: "#999996",
       transition: "transform 0.15s ease", transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
       marginRight: 6, userSelect: "none",
     }}>&#9660;</span>
@@ -486,7 +527,8 @@ function CollapseArrow({ collapsed }) {
 }
 
 // ─── LINKS & ADDRESSES ───────────────────────────────────────────
-const URL_RE = /https?:\/\/[^\s<]+/g;
+const URL_RE = /(?:https?:\/\/|www\.)[^\s<]*[^\s<.,;:!?)\]'"]/g;
+const urlHref = (u) => (/^https?:\/\//i.test(u) ? u : "https://" + u);
 // A US-style street address: number + street name + street type, optionally
 // followed by a unit, city, state and ZIP. e.g. "1234 Wilshire Blvd, Suite 200,
 // Santa Monica, CA 90401". Cities must be Capitalized so trailing prose
@@ -535,7 +577,7 @@ function Linkify({ children, style }) {
     <span style={style}>
       {parts.map((part, i) =>
         part.type === "url" ? (
-          <a key={i} href={part.value} target="_blank" rel="noopener noreferrer"
+          <a key={i} href={urlHref(part.value)} target="_blank" rel="noopener noreferrer"
             onClick={e => e.stopPropagation()}
             style={{ color: "#185FA5", textDecoration: "underline", wordBreak: "break-all" }}
           >{part.value.length > 40 ? part.value.slice(0, 37) + "..." : part.value}</a>
@@ -687,7 +729,7 @@ function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef, aut
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
           <span style={{ color: "#999996", marginRight: 2 }}>Linked from:</span>
           {backlinks.map(ref => (
-            <span key={ref.kind + ref.entry.id} style={{ ...chip(true), background: "#f2f1ee", borderColor: "#d4d3d0" }} data-backlink={entryLabel(ref.entry)}>
+            <span key={ref.kind + ref.entry.id} style={{ ...chip(true), background: "#f2f1ee", borderColor: "#DDD7CC" }} data-backlink={entryLabel(ref.entry)}>
               <button onMouseDown={e => e.preventDefault()} onClick={e => onOpenRef(ref, meta(e))}
                 title="Open here · ⌘-click opens a separate window"
                 style={{ ...chipBtn(true), color: "#444441", padding: "2px 9px" }}>↩ {entryLabel(ref.entry)}</button>
@@ -804,7 +846,7 @@ function FormattedText({ children, onLink, linkExists, autoLinks, onAutoLink }) 
 function RecurrenceTag({ recurrence }) {
   if (recurrence === "none") return null;
   return (
-    <span style={{ fontSize: 11, fontWeight: 400, color: "#999996", marginLeft: 3 }}>
+    <span style={{ fontSize: 12, fontWeight: 400, color: "#999996", marginLeft: 3 }}>
       {recurrence === "weekly" ? "(R)" : "(R2)"}
     </span>
   );
@@ -943,28 +985,28 @@ function ManageCategoriesModal({ title, description, categories, palette, onSave
               style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 0",
                 paddingLeft: hasIndents ? indent * 20 : 0,
                 background: dragIdx === idx ? "#f2f1ee" : "transparent", borderRadius: 6, transition: "background 0.1s, padding-left 0.15s" }}>
-              <span style={{ fontSize: 12, color: "#999996", cursor: "grab", padding: "2px 2px", userSelect: "none", flexShrink: 0 }} title="Drag to reorder">&#8942;</span>
+              <span style={{ fontSize: 16, lineHeight: 1, color: "#999996", cursor: "grab", padding: "4px 6px", userSelect: "none", flexShrink: 0 }} title="Drag to reorder" data-drag-handle>&#10303;</span>
               <span style={{ width: 12, height: 12, borderRadius: "50%", background: cc.text, flexShrink: 0 }} />
               <input value={cat.name} onChange={e => renameCat(idx, e.target.value)} style={{ flex: 1, fontSize: 14, padding: "6px 10px" }} />
               {hasIndents && (
                 <div style={{ display: "flex", gap: 1, flexShrink: 0 }}>
                   <button onClick={() => setIndent(cat.name, indent - 1)} disabled={indent === 0} style={{
-                    fontSize: 11, lineHeight: 1, padding: "2px 5px", border: "none", background: "transparent",
-                    color: indent === 0 ? "#d4d3d0" : "#999996", cursor: indent === 0 ? "default" : "pointer",
+                    fontSize: 12, lineHeight: 1, padding: "2px 5px", border: "none", background: "transparent",
+                    color: indent === 0 ? "#DDD7CC" : "#999996", cursor: indent === 0 ? "default" : "pointer",
                   }} title="Outdent">&#8592;</button>
                   <button onClick={() => setIndent(cat.name, indent + 1)} disabled={indent >= 2} style={{
-                    fontSize: 11, lineHeight: 1, padding: "2px 5px", border: "none", background: "transparent",
-                    color: indent >= 2 ? "#d4d3d0" : "#999996", cursor: indent >= 2 ? "default" : "pointer",
+                    fontSize: 12, lineHeight: 1, padding: "2px 5px", border: "none", background: "transparent",
+                    color: indent >= 2 ? "#DDD7CC" : "#999996", cursor: indent >= 2 ? "default" : "pointer",
                   }} title="Indent">&#8594;</button>
                 </div>
               )}
               <div style={{ display: "flex", flexDirection: "column", gap: 0, flexShrink: 0 }}>
                 <button onClick={() => moveCat(idx, idx - 1)} disabled={idx === 0} style={{
                   fontSize: 9, lineHeight: 1, padding: "1px 4px", border: "none", background: "transparent",
-                  color: idx === 0 ? "#d4d3d0" : "#999996", cursor: idx === 0 ? "default" : "pointer" }} title="Move up">&#9650;</button>
+                  color: idx === 0 ? "#DDD7CC" : "#999996", cursor: idx === 0 ? "default" : "pointer" }} title="Move up">&#9650;</button>
                 <button onClick={() => moveCat(idx, idx + 1)} disabled={idx === cats.length - 1} style={{
                   fontSize: 9, lineHeight: 1, padding: "1px 4px", border: "none", background: "transparent",
-                  color: idx === cats.length - 1 ? "#d4d3d0" : "#999996", cursor: idx === cats.length - 1 ? "default" : "pointer" }} title="Move down">&#9660;</button>
+                  color: idx === cats.length - 1 ? "#DDD7CC" : "#999996", cursor: idx === cats.length - 1 ? "default" : "pointer" }} title="Move down">&#9660;</button>
               </div>
               <button onClick={() => removeCat(idx)} style={{ fontSize: 16, lineHeight: 1, padding: "4px 8px", border: "none", background: "transparent", color: "#999996", cursor: "pointer" }}
                 onMouseEnter={e => { e.currentTarget.style.color = "#A32D2D"; e.currentTarget.style.background = "#FCEBEB"; e.currentTarget.style.borderRadius = "4px"; }}
@@ -978,7 +1020,7 @@ function ManageCategoriesModal({ title, description, categories, palette, onSave
         );
       })}
       <div style={{ display: "flex", alignItems: "center", gap: 8, paddingLeft: 20 }}>
-        <span style={{ width: 12, height: 12, borderRadius: "50%", background: "#d4d3d0", flexShrink: 0 }} />
+        <span style={{ width: 12, height: 12, borderRadius: "50%", background: "#DDD7CC", flexShrink: 0 }} />
         <input ref={newRef} placeholder="New category name..." value={newCat}
           onChange={e => { setNewCat(e.target.value); setError(""); }}
           onKeyDown={e => { if (e.key === "Enter") addCat(); }}
@@ -1059,8 +1101,8 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
           ))}
           {hasOverride && (
             <button onClick={onRevertOverride} style={{
-              fontSize: 11, padding: "3px 8px", marginLeft: "auto",
-              background: "transparent", color: "#999996", borderColor: "#d4d3d0",
+              fontSize: 12, padding: "3px 8px", marginLeft: "auto",
+              background: "transparent", color: "#999996", borderColor: "#DDD7CC",
             }}
               onMouseEnter={e => { e.currentTarget.style.color = "#854F0B"; e.currentTarget.style.background = "#FAEEDA"; }}
               onMouseLeave={e => { e.currentTarget.style.color = "#999996"; e.currentTarget.style.background = "transparent"; }}
@@ -1073,7 +1115,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
           <span style={{ fontSize: 12, color: "#666663", marginRight: 2 }}>Day:</span>
           {DAYS.map(d => (
             <button key={d} onClick={() => setDay(d)} style={{
-              fontSize: 11, padding: "3px 8px",
+              fontSize: 12, padding: "3px 8px",
               background: day === d ? "#E6F1FB" : "transparent",
               color: day === d ? "#185FA5" : "#666663",
               borderColor: day === d ? "#85B7EB" : undefined,
@@ -1088,7 +1130,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
             style={{ fontSize: 13, padding: "4px 8px" }} />
           {eventDateStr && (() => {
             const info = dateStrToDayInfo(eventDateStr);
-            return info ? <span style={{ fontSize: 11, color: "#999996" }}>{info.dayName}</span> : null;
+            return info ? <span style={{ fontSize: 12, color: "#999996" }}>{info.dayName}</span> : null;
           })()}
         </div>
       )}
@@ -1102,7 +1144,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
       {notes && linkSegments(notes).some(p => p.type !== "text") && (
         <div style={{ fontSize: 12, padding: "4px 0" }}>
           {linkSegments(notes).filter(p => p.type !== "text").map((p, i) => (
-            <a key={i} href={p.type === "url" ? p.value : mapsUrl(p.value)} target="_blank" rel="noopener noreferrer"
+            <a key={i} href={p.type === "url" ? urlHref(p.value) : mapsUrl(p.value)} target="_blank" rel="noopener noreferrer"
               title={p.type === "address" ? "Open in Google Maps" : undefined}
               style={{ color: "#185FA5", textDecoration: "underline", display: "block", marginBottom: 2, wordBreak: "break-all" }}
             >{p.type === "address" ? `📍 ${p.value}` : (p.value.length > 60 ? p.value.slice(0, 57) + "..." : p.value)}</a>
@@ -1142,11 +1184,11 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span style={{ fontSize: 13, color: "#666663" }}>Ends after:</span>
           <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)}
-            style={{ fontSize: 13, padding: "4px 8px", color: endDate ? "#1a1a1a" : "#999996" }} />
+            style={{ fontSize: 13, padding: "4px 8px", color: endDate ? "#2B2B2B" : "#999996" }} />
           {!endDate && viewingMonday && (
             <button onClick={() => setEndDate(viewingMonday)} style={{
-              fontSize: 11, padding: "3px 8px",
-              background: "transparent", color: "#999996", borderColor: "#d4d3d0",
+              fontSize: 12, padding: "3px 8px",
+              background: "transparent", color: "#999996", borderColor: "#DDD7CC",
             }}
               onMouseEnter={e => { e.currentTarget.style.color = "#854F0B"; e.currentTarget.style.background = "#FAEEDA"; }}
               onMouseLeave={e => { e.currentTarget.style.color = "#999996"; e.currentTarget.style.background = "transparent"; }}
@@ -1154,13 +1196,13 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
           )}
           {endDate && (
             <button onClick={() => setEndDate("")} style={{
-              fontSize: 11, padding: "3px 8px",
+              fontSize: 12, padding: "3px 8px",
               background: "transparent", color: "#999996", border: "none", cursor: "pointer",
             }}>✕</button>
           )}
         </div>
       )}
-      {!isWeekScope && (
+      {false && !isWeekScope && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#666663", cursor: "pointer" }}>
             <input type="checkbox" checked={generateTask || autoGenerates} onChange={e => {
@@ -1172,12 +1214,12 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
               }
             }} />
             Generate weekly task
-            {autoGenerates && !excludeFromTasks && <span style={{ fontSize: 11, color: "#999996" }}>(auto — Client session)</span>}
+            {autoGenerates && !excludeFromTasks && <span style={{ fontSize: 12, color: "#999996" }}>(auto — Client session)</span>}
           </label>
         </div>
       )}
       {isWeekScope && (
-        <div style={{ fontSize: 11, color: "#999996", fontStyle: "italic" }}>
+        <div style={{ fontSize: 12, color: "#999996", fontStyle: "italic" }}>
           Changes apply to this week only. Category and recurrence can only be changed when editing all weeks.
         </div>
       )}
@@ -1209,7 +1251,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
 }
 
 const TODO_COLORS = [
-  { name: "none", color: "#1a1a1a", label: "Default" },
+  { name: "none", color: "#2B2B2B", label: "Default" },
   { name: "red", color: "#A32D2D", label: "Red" },
   { name: "orange", color: "#9A5B13", label: "Orange" },
   { name: "green", color: "#2D7A2D", label: "Green" },
@@ -1218,7 +1260,7 @@ const TODO_COLORS = [
   { name: "teal", color: "#1A7A7A", label: "Teal" },
 ];
 
-function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMonday }) {
+function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMonday, allowLater }) {
   const [text, setText] = useState(item?.text || "");
   const [bold, setBold] = useState(item?.bold || false);
   const [color, setColor] = useState(item?.color || "none");
@@ -1228,6 +1270,7 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
   const [plannedWeek, setPlannedWeek] = useState(item?.plannedWeek || viewingMonday);
   const [category, setCategory] = useState(item?._moveTarget || "");
   const [completed, setCompleted] = useState(false);
+  const [later, setLater] = useState(!!item?.later);
   const inputRef = useRef(null);
   useEffect(() => { inputRef.current?.focus(); }, []);
 
@@ -1247,7 +1290,7 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
   })();
   const plannedDateLabel = plannedDay ? dayToDateStr(plannedWeek, plannedDay).slice(5).replace("-", "/") : "";
 
-  const buildPayload = () => ({ text, bold, color, plannedDay, plannedWeek, moveTarget: category, completed });
+  const buildPayload = () => ({ text, bold, color, plannedDay, plannedWeek, moveTarget: category, completed, later: allowLater ? later : undefined });
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1258,25 +1301,30 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
         <label style={{
           display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer",
           padding: "8px 10px", borderRadius: 8,
-          background: completed ? "#EAF3DE" : "#f8f8f6",
-          border: completed ? "1px solid #C0DD97" : "1px solid #d4d3d0",
+          background: completed ? "#EAF3DE" : "#FFFDFA",
+          border: completed ? "1px solid #C0DD97" : "1px solid #DDD7CC",
           color: completed ? "#3B6D11" : "#666663",
           transition: "background 0.1s, border-color 0.1s",
         }}>
           <input type="checkbox" checked={completed} onChange={e => setCompleted(e.target.checked)} style={{ cursor: "pointer" }} />
           Mark completed
-          {completed && <span style={{ fontSize: 11, color: "#666663" }}>— moves to Done on save</span>}
+          {completed && <span style={{ fontSize: 12, color: "#666663" }}>— moves to Done on save</span>}
         </label>
       )}
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
         <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#666663", cursor: "pointer" }}>
           <input type="checkbox" checked={bold} onChange={e => setBold(e.target.checked)} /> Bold
         </label>
+        {allowLater && (
+          <label title="Park it in this category's Later folder" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "#666663", cursor: "pointer" }}>
+            <input type="checkbox" checked={later} onChange={e => setLater(e.target.checked)} /> Later
+          </label>
+        )}
         <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
           {TODO_COLORS.map(c => (
             <button key={c.name} onClick={() => setColor(c.name)} title={c.label} style={{
-              width: 18, height: 18, borderRadius: "50%", border: color === c.name ? "2px solid #1a1a1a" : "1.5px solid #d4d3d0",
-              background: c.name === "none" ? "#f8f8f6" : c.color, cursor: "pointer", padding: 0,
+              width: 18, height: 18, borderRadius: "50%", border: color === c.name ? "2px solid #2B2B2B" : "1.5px solid #DDD7CC",
+              background: c.name === "none" ? "#FFFDFA" : c.color, cursor: "pointer", padding: 0,
               opacity: color === c.name ? 1 : 0.6,
               transition: "opacity 0.1s, border-color 0.1s",
             }}
@@ -1296,16 +1344,16 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
         <span style={{ fontSize: 12, color: "#666663", marginRight: 2 }}>Plan for:</span>
         {DAYS.map(d => (
           <button key={d} onClick={() => setPlannedDay(plannedDay === d ? "" : d)} style={{
-            fontSize: 11, padding: "3px 7px",
+            fontSize: 12, padding: "3px 7px",
             background: plannedDay === d ? "#EAF3DE" : "transparent",
             color: plannedDay === d ? "#3B6D11" : "#999996",
-            borderColor: plannedDay === d ? "#C0DD97" : "#d4d3d0",
+            borderColor: plannedDay === d ? "#C0DD97" : "#DDD7CC",
             cursor: "pointer",
           }}>{d}</button>
         ))}
         {plannedDay && (
           <button onClick={() => setPlannedDay("")} title="Clear plan" style={{
-            fontSize: 11, padding: "3px 6px", border: "none", background: "transparent",
+            fontSize: 12, padding: "3px 6px", border: "none", background: "transparent",
             color: "#999996", cursor: "pointer",
           }}>✕</button>
         )}
@@ -1314,20 +1362,20 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
         <div style={{ display: "flex", gap: 6, alignItems: "center", paddingLeft: 2 }}>
           <span style={{ fontSize: 12, color: "#666663" }}>Week:</span>
           <button onClick={() => shiftWeek(-1)} title="Previous week" style={{
-            fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0",
+            fontSize: 13, padding: "2px 8px", border: "1px solid #DDD7CC",
             background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, lineHeight: 1.3,
           }}>&#8592;</button>
           <span style={{ fontSize: 12, color: "#3B6D11", background: "#EAF3DE", padding: "3px 10px", borderRadius: 10, whiteSpace: "nowrap" }}>
             {plannedDay} {plannedDateLabel} <span style={{ color: "#666663" }}>({weekLabel})</span>
           </span>
           <button onClick={() => shiftWeek(1)} title="Next week" style={{
-            fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0",
+            fontSize: 13, padding: "2px 8px", border: "1px solid #DDD7CC",
             background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, lineHeight: 1.3,
           }}>&#8594;</button>
           {plannedWeek !== viewingMonday && (
             <button onClick={() => setPlannedWeek(viewingMonday)} style={{
-              fontSize: 11, padding: "3px 8px", background: "transparent",
-              color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
+              fontSize: 12, padding: "3px 8px", background: "transparent",
+              color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
             }}>Reset</button>
           )}
         </div>
@@ -1374,7 +1422,7 @@ function renameLinks(d, oldTitle, newTitle, selfId) {
 }
 
 const titleInputStyle = {
-  flex: 1, minWidth: 0, fontSize: 18, fontWeight: 600, color: "#1a1a1a",
+  flex: 1, minWidth: 0, fontSize: 22, fontWeight: 600, color: "#2B2B2B",
   border: "none", borderBottom: "1px solid #e4e3df", borderRadius: 0,
   background: "transparent", padding: "4px 0", outline: "none", fontFamily: "inherit",
 };
@@ -1533,7 +1581,7 @@ function docToText(doc) {
 
 // ─── RICH EDITOR ─────────────────────────────────────────────────
 const RICH_CSS = `
-.rt-editor { outline: none; font-size: 15px; line-height: 1.65; color: #1a1a1a; min-height: 100%; white-space: pre-wrap; overflow-wrap: break-word; }
+.rt-editor { outline: none; font-size: 15px; line-height: 1.6; color: #2B2B2B; min-height: 100%; white-space: pre-wrap; overflow-wrap: break-word; }
 .rt-editor p { margin: 0; }
 .rt-editor h1 { font-size: 22px; font-weight: 650; line-height: 1.3; margin: 12px 0 4px; }
 .rt-editor h2 { font-size: 18px; font-weight: 650; line-height: 1.35; margin: 10px 0 2px; }
@@ -1551,6 +1599,7 @@ const RICH_CSS = `
 .rt-editor ul[data-type="taskList"] input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; }
 .rt-editor .wiki-link { color: #185FA5; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .rt-editor .wiki-missing { color: #888885; text-decoration-style: dashed; }
+.rt-editor .web-link { color: #185FA5; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; word-break: break-all; }
 .rt-editor p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: #b4b2a9; float: left; height: 0; pointer-events: none; }
 `;
 
@@ -1565,6 +1614,18 @@ function buildWikiDecos(doc, getOpts) {
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true;
     const text = node.textBetween(0, node.content.size, undefined, "\ufffc");
+    // web addresses and street addresses (→ Google Maps)
+    let off = 0;
+    linkSegments(text).forEach(seg => {
+      if (seg.type !== "text") {
+        const href = seg.type === "url" ? urlHref(seg.value) : mapsUrl(seg.value);
+        decos.push(Decoration.inline(pos + 1 + off, pos + 1 + off + seg.value.length, {
+          class: "web-link", "data-href": href,
+          title: (seg.type === "url" ? "Click to open in a new tab" : "Click to open in Google Maps") + " · Alt-click: edit the text",
+        }));
+      }
+      off += seg.value.length;
+    });
     findAutoLinks(text, autoLinks).forEach(h => {
       decos.push(Decoration.inline(pos + 1 + h.start, pos + 1 + h.end, {
         class: h.link.exists ? "wiki-link" : "wiki-link wiki-missing",
@@ -1588,8 +1649,10 @@ function buildWikiDecos(doc, getOpts) {
 }
 function wikiLinkExtension(getOpts) {
   const hit = (event) => {
-    if (event.altKey || event.shiftKey || !getOpts().onLinkClick) return null;
-    return event.target && event.target.closest ? event.target.closest("[data-wiki], [data-link-id]") : null;
+    if (event.altKey || event.shiftKey || !event.target || !event.target.closest) return null;
+    const el = event.target.closest("[data-wiki], [data-link-id], [data-href]");
+    if (el && !el.hasAttribute("data-href") && !getOpts().onLinkClick) return null;
+    return el;
   };
   return Extension.create({
     name: "wikiLinks",
@@ -1609,6 +1672,7 @@ function wikiLinkExtension(getOpts) {
               if (!el) return false;
               event.preventDefault();
               const nw = event.metaKey || event.ctrlKey;
+              if (el.hasAttribute("data-href")) { window.open(el.getAttribute("data-href"), "_blank", "noopener,noreferrer"); return true; }
               if (el.hasAttribute("data-link-id")) getOpts().onAutoLinkClick && getOpts().onAutoLinkClick(el.getAttribute("data-link-id"), nw);
               else getOpts().onLinkClick(el.getAttribute("data-wiki"), nw);
               return true;
@@ -1784,7 +1848,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
 function RichToolbar({ apiRef, compact, showLink }) {
   const base = compact
     ? { fontSize: 13, lineHeight: 1, padding: "3px 6px", border: "1px solid transparent", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit" }
-    : { fontSize: 13, padding: "2px 8px", border: "1px solid #d4d3d0", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit", lineHeight: 1.3 };
+    : { fontSize: 13, padding: "2px 8px", border: "1px solid #DDD7CC", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit", lineHeight: 1.3 };
   const btn = (label, action, title, extra = {}) => (
     <button key={title} onMouseDown={e => e.preventDefault()} onClick={() => apiRef.current && apiRef.current[action]()}
       title={title} style={{ ...base, ...extra }}
@@ -1869,7 +1933,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
         <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
           {onPopOut && (
             <button onClick={() => onPopOut(text, title, prefs)} title="Pop out into a floating panel you can keep open while using the rest of the planner" style={{
-              fontSize: 12, padding: "2px 8px", border: "1px solid #d4d3d0", marginRight: 6,
+              fontSize: 12, padding: "2px 8px", border: "1px solid #DDD7CC", marginRight: 6,
               background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4,
               fontFamily: "inherit", lineHeight: 1.3,
             }}
@@ -1889,7 +1953,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
         onUnlinkAuto={unlinkAuto}
         style={{
           padding: "12px 14px", minHeight: "min(52vh, 560px)", maxHeight: "70vh", overflowY: "auto",
-          resize: "vertical", borderRadius: 8, border: "1px solid #d4d3d0", background: "#ffffff", cursor: "text",
+          resize: "vertical", borderRadius: 8, border: "1px solid #DDD7CC", background: "#FFFDFA", cursor: "text",
         }} />
       {onFollow && (
         <LinkStrip text={text} exists={linkExists} backlinks={backlinks}
@@ -1901,14 +1965,14 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
           onUnlinkAuto={unlinkAuto} />
       )}
       {todoPicker && (
-        <div style={{ background: "#f8f8f6", borderRadius: 8, padding: "10px 12px" }}>
+        <div style={{ background: "#FFFDFA", borderRadius: 8, padding: "10px 12px" }}>
           <div style={{ fontSize: 12, color: "#666663", marginBottom: 6 }}>
-            Add to-do: <span style={{ color: "#1a1a1a", fontWeight: 500 }}>"{todoPicker.text.length > 60 ? todoPicker.text.slice(0, 57) + "..." : todoPicker.text}"</span>
+            Add to-do: <span style={{ color: "#2B2B2B", fontWeight: 500 }}>"{todoPicker.text.length > 60 ? todoPicker.text.slice(0, 57) + "..." : todoPicker.text}"</span>
           </div>
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
             {todoCategories.map(cat => (
               <button key={cat.name} onClick={() => handlePickCategory(cat)} style={{
-                fontSize: 11, padding: "4px 10px",
+                fontSize: 12, padding: "4px 10px",
                 background: cat.bg, color: cat.text, borderColor: cat.bg,
                 borderRadius: 6, cursor: "pointer",
               }}
@@ -1917,7 +1981,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
               >{cat.label}</button>
             ))}
             <button onClick={() => setTodoPicker(null)} style={{
-              fontSize: 11, padding: "4px 8px", background: "transparent",
+              fontSize: 12, padding: "4px 8px", background: "transparent",
               color: "#999996", border: "none", cursor: "pointer",
             }}>✕</button>
           </div>
@@ -1933,10 +1997,10 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
         {onAddTodo && !todoPicker && (
           <button onClick={handleCreateTodo} style={{
             fontSize: 12, padding: "4px 10px",
-            background: "transparent", color: "#999996", borderColor: "#d4d3d0",
+            background: "transparent", color: "#999996", borderColor: "#DDD7CC",
           }}
             onMouseEnter={e => { e.currentTarget.style.color = "#185FA5"; e.currentTarget.style.background = "#E6F1FB"; e.currentTarget.style.borderColor = "#85B7EB"; }}
-            onMouseLeave={e => { e.currentTarget.style.color = "#999996"; e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "#d4d3d0"; }}
+            onMouseLeave={e => { e.currentTarget.style.color = "#999996"; e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "#DDD7CC"; }}
           >→ To-do</button>
         )}
         <span style={{ flex: 1 }} />
@@ -2151,7 +2215,7 @@ function FloatingNotePanel({
         position: "fixed", left: pos.x, top: pos.y, zIndex: z,
         width: size.w, height: minimized ? "auto" : size.h,
         display: "flex", flexDirection: "column",
-        background: "#ffffff", borderRadius: 10, overflow: "hidden",
+        background: "#FFFDFA", borderRadius: 10, overflow: "hidden",
         border: "1px solid #c9c7c0", borderTop: `3px solid ${accent.text}`,
         boxShadow: "0 10px 30px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.08)",
       }}
@@ -2165,7 +2229,7 @@ function FloatingNotePanel({
           <div style={{ fontSize: 13, fontWeight: 600, color: accent.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {minimized ? (pageTitle.trim() || entryLabel({ text }) || title) : title}
           </div>
-          <div style={{ fontSize: 10, color: "#999996", whiteSpace: "nowrap" }}>
+          <div style={{ fontSize: 12, color: "#999996", whiteSpace: "nowrap" }}>
             {minimized ? title : subtitle}
             {status === "saving" && <span style={{ marginLeft: 6 }}>· saving…</span>}
             {status === "saved" && <span style={{ marginLeft: 6, color: "#3B6D11" }}>· saved</span>}
@@ -2224,9 +2288,9 @@ function FloatingNotePanel({
             </div>
           )}
           {todoPicker && (
-            <div style={{ background: "#f8f8f6", padding: "8px 10px", borderTop: "1px solid #eeede9", flexShrink: 0 }}>
-              <div style={{ fontSize: 11, color: "#666663", marginBottom: 5 }}>
-                Add to-do: <span style={{ color: "#1a1a1a", fontWeight: 500 }}>"{todoPicker.text.length > 50 ? todoPicker.text.slice(0, 47) + "..." : todoPicker.text}"</span>
+            <div style={{ background: "#FFFDFA", padding: "8px 10px", borderTop: "1px solid #eeede9", flexShrink: 0 }}>
+              <div style={{ fontSize: 12, color: "#666663", marginBottom: 5 }}>
+                Add to-do: <span style={{ color: "#2B2B2B", fontWeight: 500 }}>"{todoPicker.text.length > 50 ? todoPicker.text.slice(0, 47) + "..." : todoPicker.text}"</span>
               </div>
               <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                 {todoCategories.map(cat => (
@@ -2235,9 +2299,9 @@ function FloatingNotePanel({
                     setTodoPicker(null);
                     setTodoConfirm(cat.label);
                     setTimeout(() => setTodoConfirm(null), 2000);
-                  }} style={{ fontSize: 11, padding: "3px 8px", background: cat.bg, color: cat.text, borderColor: cat.bg, borderRadius: 6 }}>{cat.label}</button>
+                  }} style={{ fontSize: 12, padding: "3px 8px", background: cat.bg, color: cat.text, borderColor: cat.bg, borderRadius: 6 }}>{cat.label}</button>
                 ))}
-                <button onClick={() => setTodoPicker(null)} style={{ fontSize: 11, padding: "3px 6px", border: "none", color: "#999996" }}>✕</button>
+                <button onClick={() => setTodoPicker(null)} style={{ fontSize: 12, padding: "3px 6px", border: "none", color: "#999996" }}>✕</button>
               </div>
             </div>
           )}
@@ -2246,12 +2310,12 @@ function FloatingNotePanel({
             borderTop: "1px solid #eeede9", background: "#fbfbfa", flexShrink: 0, position: "relative",
           }}>
             {onDelete && (
-              <button onClick={onDelete} style={{ fontSize: 11, padding: "2px 8px", color: "#A32D2D", borderColor: "#F09595" }}>Delete</button>
+              <button onClick={onDelete} style={{ fontSize: 12, padding: "2px 8px", color: "#A32D2D", borderColor: "#F09595" }}>Delete</button>
             )}
             {!todoPicker && (
-              <button onClick={handleCreateTodo} style={{ fontSize: 11, padding: "2px 8px", color: "#666663" }}>→ To-do</button>
+              <button onClick={handleCreateTodo} style={{ fontSize: 12, padding: "2px 8px", color: "#666663" }}>→ To-do</button>
             )}
-            {todoConfirm && <span style={{ fontSize: 11, color: "#3B6D11" }}>✓ Added to {todoConfirm}</span>}
+            {todoConfirm && <span style={{ fontSize: 12, color: "#3B6D11" }}>✓ Added to {todoConfirm}</span>}
             <span style={{ flex: 1 }} />
             <div onPointerDown={startResize} title="Drag to resize" style={{
               width: 14, height: 14, cursor: "nwse-resize", marginRight: -2,
@@ -2283,7 +2347,7 @@ function TabBar({ tabs, onSelect, onClose, onNew, liveLabel }) {
               border: "1px solid " + (t.active ? "#e4e3df" : "transparent"),
               borderBottomColor: t.active ? "#ffffff" : "transparent",
               borderRadius: "6px 6px 0 0",
-              color: t.active ? "#1a1a1a" : "#777774", fontWeight: t.active ? 600 : 400,
+              color: t.active ? "#2B2B2B" : "#777774", fontWeight: t.active ? 600 : 400,
             }}>
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
             <button onMouseDown={e => e.preventDefault()} onClick={e => { e.stopPropagation(); onClose(i); }} title="Close tab" aria-label="Close tab"
@@ -2336,7 +2400,7 @@ function LinksManager({ links, findPage, usage, onRename, onScope, onRemove, onO
                 onBlur={e => { if (e.target.value.trim() !== link.term && !onRename(link.id, e.target.value)) e.target.value = link.term; }}
                 onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") { e.currentTarget.value = link.term; e.currentTarget.blur(); } }}
                 style={{ width: 200, fontSize: 14, fontWeight: 600, padding: "4px 8px", border: "1px solid transparent", background: "transparent" }}
-                onFocus={e => { e.currentTarget.style.borderColor = "#d4d3d0"; e.currentTarget.style.background = "#fff"; }}
+                onFocus={e => { e.currentTarget.style.borderColor = "#DDD7CC"; e.currentTarget.style.background = "#fff"; }}
                 onBlurCapture={e => { e.currentTarget.style.borderColor = "transparent"; e.currentTarget.style.background = "transparent"; }} />
               <span style={{ color: "#999996", fontSize: 12 }}>→</span>
               {page ? (
@@ -2369,7 +2433,7 @@ function LinksManager({ links, findPage, usage, onRename, onScope, onRemove, onO
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "8px 0 2px 8px" }}>
                 {used.length === 0 && <span style={{ fontSize: 12, color: "#999996" }}>Not used on any page right now.</span>}
                 {used.map(r => (
-                  <button key={r.kind + r.entry.id} onClick={e => onOpenRef(r, meta(e))} style={{ fontSize: 12, padding: "2px 9px", borderRadius: 12, background: "#f8f8f6" }}>
+                  <button key={r.kind + r.entry.id} onClick={e => onOpenRef(r, meta(e))} style={{ fontSize: 12, padding: "2px 9px", borderRadius: 12, background: "#FFFDFA" }}>
                     {entryLabel(r.entry)} <span style={{ color: "#999996" }}>· {r.kind === "note" ? `${r.category} (notes)` : r.category}</span>
                   </button>
                 ))}
@@ -2448,7 +2512,7 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
     }));
     flatCategories.forEach(c => (data.todos.flat[c] || []).forEach(item => {
       const t = plainText(item.text);
-      if (matchesAll(t, terms)) todos.push({ kind: "todo", id: item.id, text: t, section: "flat", key: c, meta: c });
+      if (matchesAll(t, terms)) todos.push({ kind: "todo", id: item.id, text: t, section: "flat", key: c, meta: item.later ? `${c} · Later` : c, later: !!item.later });
     }));
     if (todos.length) out.push({ label: "To-Do", items: todos });
 
@@ -2517,7 +2581,7 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
       <div style={{
         width: "100%", maxWidth: 640, maxHeight: "75vh",
         display: "flex", flexDirection: "column",
-        background: "#ffffff", borderRadius: 12, overflow: "hidden",
+        background: "#FFFDFA", borderRadius: 12, overflow: "hidden",
         border: "1px solid #c9c7c0", boxShadow: "0 18px 50px rgba(0,0,0,0.25)",
       }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid #eeede9" }}>
@@ -2527,7 +2591,7 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
             onKeyDown={onKeyDown}
             placeholder="Search to-dos, notes, library…"
             style={{ flex: 1, border: "none", outline: "none", fontSize: 16, padding: "6px 0" }} />
-          {ready && <span style={{ fontSize: 11, color: "#999996", whiteSpace: "nowrap" }}>{total} result{total === 1 ? "" : "s"}</span>}
+          {ready && <span style={{ fontSize: 12, color: "#999996", whiteSpace: "nowrap" }}>{total} result{total === 1 ? "" : "s"}</span>}
           <button onClick={onClose} title="Close (Esc)" style={{ fontSize: 16, lineHeight: 1, padding: "2px 7px", border: "none", color: "#999996" }}>×</button>
         </div>
 
@@ -2544,7 +2608,7 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
           {groups.map(g => (
             <div key={g.label}>
               <div style={{
-                fontSize: 10, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase",
+                fontSize: 12, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase",
                 color: "#999996", padding: "10px 18px 4px",
               }}>{g.label} · {g.items.length}</div>
               {g.items.slice(0, CAP).map(r => {
@@ -2563,18 +2627,18 @@ function SearchModal({ data, flatCategories, noteCategories, libraryCategories, 
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{
                         fontSize: 13, lineHeight: 1.45,
-                        color: r.kind === "completed" ? "#999996" : "#1a1a1a",
+                        color: r.kind === "completed" ? "#999996" : "#2B2B2B",
                         textDecoration: r.kind === "completed" ? "line-through" : "none",
                       }}>
                         <Highlighted text={makeSnippet(r.text, terms)} terms={terms} />
                       </div>
-                      <div style={{ fontSize: 11, color: "#999996", marginTop: 1 }}>{r.meta}</div>
+                      <div style={{ fontSize: 12, color: "#999996", marginTop: 1 }}>{r.meta}</div>
                     </div>
                   </div>
                 );
               })}
               {g.items.length > CAP && (
-                <div style={{ fontSize: 11, color: "#999996", padding: "4px 18px 4px 40px", fontStyle: "italic" }}>
+                <div style={{ fontSize: 12, color: "#999996", padding: "4px 18px 4px 40px", fontStyle: "italic" }}>
                   +{g.items.length - CAP} more — add a word to narrow it down
                 </div>
               )}
@@ -2609,6 +2673,10 @@ export default function Planner() {
   // Open floating note panels: { pid, kind: "note"|"library", category, weekKey, entryId, isNew, initialText, initialPos, z }
   const [floatingNotes, setFloatingNotes] = useState([]);
   const restoredPanelsRef = useRef(false);
+  // Dragging a category heading to reorder categories (To-Do, Notes, Library)
+  const catDragRef = useRef(null);
+  const catDropRef = useRef(null);
+  const [catDrop, setCatDrop] = useState(null);
   // Dragging note / page cards to reorder them
   const cardDragRef = useRef(null);
   const cardDropRef = useRef(null);
@@ -2926,9 +2994,8 @@ export default function Planner() {
         fromKey: subKey,
       };
       if (colorVal) completedItem.color = colorVal; else delete completedItem.color;
-      delete completedItem.plannedDay;
-      delete completedItem.plannedWeek;
-      delete completedItem.plannedOrder;
+      if (updates.plannedDay) { completedItem.plannedDay = updates.plannedDay; completedItem.plannedWeek = updates.plannedWeek || viewingMonday; }
+      else { delete completedItem.plannedDay; delete completedItem.plannedWeek; delete completedItem.plannedOrder; }
       persist({ ...data, todos: safeTodos, completed: [...data.completed, completedItem] });
       setModal(null);
       return;
@@ -2943,6 +3010,11 @@ export default function Planner() {
       }
       return item;
     };
+    const applyLater = (it, toPriority) => {
+      if (toPriority) delete it.later;
+      else if (updates.later !== undefined) { if (updates.later) it.later = true; else delete it.later; }
+      return it;
+    };
     if (updates.moveTarget && updates.moveTarget !== subKey) {
       const sourceList = section === "priority" ? newTodos.priority : newTodos.flat;
       const item = sourceList[subKey].find(it => it.id === itemId);
@@ -2952,6 +3024,7 @@ export default function Planner() {
       const updated = { ...item, text: updates.text, bold: updates.bold };
       if (colorVal) updated.color = colorVal; else delete updated.color;
       applyPlanned(updated);
+      applyLater(updated, isPriorityTarget);
       targetSection[updates.moveTarget] = [...targetSection[updates.moveTarget], updated];
     } else {
       const list = section === "priority" ? newTodos.priority : newTodos.flat;
@@ -2960,6 +3033,7 @@ export default function Planner() {
         const updated = { ...it, text: updates.text, bold: updates.bold };
         if (colorVal) updated.color = colorVal; else delete updated.color;
         applyPlanned(updated);
+        applyLater(updated, section === "priority");
         return updated;
       });
     }
@@ -2994,13 +3068,15 @@ export default function Planner() {
     if (!item) return;
     const newCompleted = data.completed.filter(it => it.id !== itemId);
     const restored = { id: item.id, text: item.text, bold: item.bold, checked: false };
+    ["color", "plannedDay", "plannedWeek", "plannedOrder", "later"].forEach(k => { if (item[k] !== undefined) restored[k] = item[k]; });
     const newTodos = { ...data.todos };
-    if (item.fromSection === "priority" && newTodos.priority[item.fromKey]) {
-      newTodos.priority[item.fromKey] = [...newTodos.priority[item.fromKey], restored];
+    const priKey = item.fromKey === "Very High" ? "High" : item.fromKey === "Med" ? "Low" : item.fromKey;
+    if (item.fromSection === "priority" && newTodos.priority[priKey]) {
+      newTodos.priority[priKey] = [...newTodos.priority[priKey], restored];
     } else if (item.fromSection === "flat" && newTodos.flat[item.fromKey]) {
       newTodos.flat[item.fromKey] = [...newTodos.flat[item.fromKey], restored];
     } else {
-      newTodos.priority["Med"] = [...newTodos.priority["Med"], restored];
+      newTodos.priority.Low = [...(newTodos.priority.Low || []), restored];
     }
     persist({ ...data, todos: newTodos, completed: newCompleted });
   };
@@ -3009,17 +3085,21 @@ export default function Planner() {
   const handleManageCategories = ({ finalOrder, renames, deletions, additions, indents: newIndents }) => {
     const newTodos = JSON.parse(JSON.stringify(data.todos));
     const newCollapsed = { ...data.collapsed };
+    let newHidden = { ...(data.hiddenNested || {}) };
+    let newLaterOpen = { ...(data.laterOpen || {}) };
     let newCompleted = [...data.completed];
     Object.entries(renames).forEach(([oldName, newName]) => {
       if (newTodos.flat[oldName]) { newTodos.flat[newName] = newTodos.flat[oldName]; delete newTodos.flat[oldName]; }
       if (newCollapsed[oldName] !== undefined) { newCollapsed[newName] = newCollapsed[oldName]; delete newCollapsed[oldName]; }
+      newHidden = renameKeyIn(newHidden, oldName, newName);
+      newLaterOpen = renameKeyIn(newLaterOpen, oldName, newName);
       newCompleted = newCompleted.map(item => item.fromSection === "flat" && item.fromKey === oldName ? { ...item, fromKey: newName } : item);
     });
     deletions.forEach(cat => { delete newTodos.flat[cat]; delete newCollapsed[cat]; });
     additions.forEach(cat => { if (!newTodos.flat[cat]) newTodos.flat[cat] = []; });
     const reorderedFlat = {};
     finalOrder.forEach(name => { reorderedFlat[name] = newTodos.flat[name] || []; });
-    persist({ ...data, todos: { ...newTodos, flat: reorderedFlat }, collapsed: newCollapsed, completed: newCompleted, flatCategories: finalOrder, categoryIndents: newIndents || {} });
+    persist({ ...data, todos: { ...newTodos, flat: reorderedFlat }, collapsed: newCollapsed, hiddenNested: newHidden, laterOpen: newLaterOpen, completed: newCompleted, flatCategories: finalOrder, categoryIndents: newIndents || {} });
     setModal(null);
   };
 
@@ -3066,7 +3146,9 @@ export default function Planner() {
       if (newNoteCollapsed[oldName] !== undefined) { newNoteCollapsed[newName] = newNoteCollapsed[oldName]; delete newNoteCollapsed[oldName]; }
     });
     deletions.forEach(cat => { delete newNoteCollapsed[cat]; });
-    persist({ ...data, notes, noteCategories: finalOrder, noteCollapsed: newNoteCollapsed, noteIndents: newIndents || {} });
+    let newNoteHidden = { ...(data.noteHiddenNested || {}) };
+    Object.entries(renames).forEach(([o, n]) => { newNoteHidden = renameKeyIn(newNoteHidden, o, n); });
+    persist({ ...data, notes, noteCategories: finalOrder, noteCollapsed: newNoteCollapsed, noteHiddenNested: newNoteHidden, noteIndents: newIndents || {} });
     syncPanelsAfterCategoryChange("note", renames, deletions);
     setModal(null);
   };
@@ -3638,7 +3720,7 @@ export default function Planner() {
       <button onClick={e => { e.stopPropagation(); setAllCollapsed(kind, cat, weekKey, !anyCollapsed); }}
         title={anyCollapsed ? "Show every note in this category" : "Collapse every note to its title"}
         data-expand-all={cat}
-        style={{ fontSize: 11, padding: "1px 7px", marginLeft: 10, border: "none", background: "transparent", color: "#999996", cursor: "pointer" }}
+        style={{ fontSize: 12, padding: "1px 7px", marginLeft: 10, border: "none", background: "transparent", color: "#999996", cursor: "pointer" }}
         onMouseEnter={e => { e.currentTarget.style.color = "#444441"; }}
         onMouseLeave={e => { e.currentTarget.style.color = "#999996"; }}
       >{anyCollapsed ? "expand all" : "collapse all"}</button>
@@ -3705,16 +3787,16 @@ export default function Planner() {
           aria-label={collapsed ? "Expand" : "Collapse"}
           style={{
             position: "absolute", left: 6, top: collapsed ? 6 : 9, width: 20, height: 20, padding: 0,
-            border: "none", background: "transparent", color: cc.text, fontSize: 11, lineHeight: "20px",
+            border: "none", background: "transparent", color: cc.text, fontSize: 12, lineHeight: "20px",
             cursor: "pointer", borderRadius: 4, opacity: 0.75,
           }}>{collapsed ? "▶" : "▼"}</button>
         {collapsed ? (
           <div style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0 }}>
             <span style={{
-              fontSize: 14, fontWeight: entry.title ? 600 : 400, color: isLinkedPage(kind, entry) ? LINKED_GREEN : entry.title ? "#1a1a1a" : "#444441",
+              fontSize: entry.title ? 16 : 15, fontWeight: entry.title ? 600 : 400, color: isLinkedPage(kind, entry) ? LINKED_GREEN : entry.title ? "#2B2B2B" : "#444441",
               overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "0 1 auto", minWidth: 0,
             }}>{label}</span>
-            <span style={{ fontSize: 11, color: cc.text, opacity: 0.7, whiteSpace: "nowrap", marginLeft: "auto" }}>
+            <span style={{ fontSize: 12, color: cc.text, opacity: 0.7, whiteSpace: "nowrap", marginLeft: "auto" }}>
               {formatNoteTimestamp(entry.createdAt)}
               {findPanelFor(kind, entry.id) && <span style={{ marginLeft: 8, fontWeight: 600 }}>⧉</span>}
             </span>
@@ -3722,15 +3804,15 @@ export default function Planner() {
         ) : (
           <>
             {entry.title && (
-              <div style={{ fontSize: 15, fontWeight: 600, color: isLinkedPage(kind, entry) ? LINKED_GREEN : "#1a1a1a", marginBottom: entry.text ? 4 : 0 }}
+              <div style={{ fontSize: 16, fontWeight: 600, color: isLinkedPage(kind, entry) ? LINKED_GREEN : "#2B2B2B", marginBottom: entry.text ? 4 : 0 }}
                 title={isLinkedPage(kind, entry) ? "Other notes link to this page" : undefined}>{entry.title}</div>
             )}
             {entry.text && (
-              <div style={{ fontSize: 13, lineHeight: 1.65, color: "#1a1a1a", whiteSpace: "pre-wrap" }}>
+              <div style={{ fontSize: 15, lineHeight: 1.6, color: "#2B2B2B", whiteSpace: "pre-wrap" }}>
                 <FormattedText onLink={cardLink(kind, cat, weekKey, entry)} linkExists={pageExists} {...cardAutoProps(kind, cat, weekKey, entry)}>{entry.text}</FormattedText>
               </div>
             )}
-            <div style={{ fontSize: 11, color: cc.text, marginTop: 6, opacity: 0.7 }}>
+            <div style={{ fontSize: 12, color: cc.text, marginTop: 6, opacity: 0.7 }}>
               {formatNoteTimestamp(entry.createdAt)}
               {entry.updatedAt && entry.updatedAt !== entry.createdAt && (
                 <span style={{ marginLeft: 8 }}>(edited {formatNoteTimestamp(entry.updatedAt)})</span>
@@ -3785,6 +3867,7 @@ export default function Planner() {
           collapsed["pri_" + r.key] = false;
         } else {
           collapsed[r.key] = false;
+          if (r.later) next.laterOpen = { ...(d.laterOpen || {}), [r.key]: true };
           const cats = d.flatCategories || Object.keys(d.todos.flat);
           const idx = cats.indexOf(r.key);
           if (idx !== -1) {
@@ -3848,7 +3931,11 @@ export default function Planner() {
     });
     deletions.forEach(cat => { delete library[cat]; delete newCollapsed[cat]; });
     additions.forEach(cat => { if (!library[cat]) library[cat] = []; });
-    persist({ ...data, library, libraryCategories: finalOrder, libraryCollapsed: newCollapsed, libraryIndents: newIndents || {} });
+    let newLibHidden = { ...(data.libraryHiddenNested || {}) };
+    Object.entries(renames).forEach(([o, n]) => { newLibHidden = renameKeyIn(newLibHidden, o, n); });
+    // ⌘K links that only work inside a category follow it when it's renamed
+    const links = (data.links || []).map(l => (l.category && renames[l.category] ? { ...l, category: renames[l.category] } : l));
+    persist({ ...data, library, libraryCategories: finalOrder, libraryCollapsed: newCollapsed, libraryHiddenNested: newLibHidden, libraryIndents: newIndents || {}, links });
     syncPanelsAfterCategoryChange("library", renames, deletions);
     setModal(null);
   };
@@ -3868,9 +3955,7 @@ export default function Planner() {
       fromSection: item._section,
       fromKey: item._subKey,
     };
-    delete completedItem.plannedDay;
-    delete completedItem.plannedWeek;
-    delete completedItem.plannedOrder;
+    // keeps plannedDay / plannedWeek so it stays on that calendar day, checked off
     persist({ ...data, todos: safeTodos, completed: [...data.completed, completedItem] });
   };
 
@@ -3889,6 +3974,10 @@ export default function Planner() {
           out.push({ ...item, _section: isPriority ? "priority" : "flat", _subKey: key });
         }
       });
+    });
+    // Checked-off items stay on their day (greyed); they keep their place
+    (data.completed || []).forEach(item => {
+      if (item.plannedDay === day && item.plannedWeek === monday) out.push({ ...item, _done: true, _subKey: item.fromKey });
     });
     // Items without an explicit order keep their natural position at the end,
     // so existing plans don't jump around before they're ever dragged.
@@ -3983,6 +4072,111 @@ export default function Planner() {
 
   // ─── DRAG & DROP (todos) ───
   const allMoveTargets = [...PRIORITIES, ...flatCategories];
+  const inboxName = data.inboxName || "Inbox";
+
+  // ─── CATEGORY RENAME / REORDER FROM THE MAIN LIST ───
+  const renameKeyIn = (obj, o, n) => {
+    if (!obj || !(o in obj)) return obj || {};
+    const r = { ...obj };
+    r[n] = r[o];
+    delete r[o];
+    return r;
+  };
+  const nameTaken = (list, o, n, reserved = []) =>
+    list.some(c => c !== o && c.toLowerCase() === n.toLowerCase()) || reserved.some(r => r.toLowerCase() === n.toLowerCase());
+  const renameTodoCategory = (o, n) => {
+    if (nameTaken(flatCategories, o, n, [...PRIORITIES, inboxName])) return false;
+    handleManageCategories({ finalOrder: flatCategories.map(c => (c === o ? n : c)), renames: { [o]: n }, deletions: [], additions: [], indents: renameKeyIn(data.categoryIndents, o, n) });
+    return true;
+  };
+  const renameNoteCategory = (o, n) => {
+    if (nameTaken(noteCategories, o, n)) return false;
+    handleManageNoteCategories({ finalOrder: noteCategories.map(c => (c === o ? n : c)), renames: { [o]: n }, deletions: [], additions: [], indents: renameKeyIn(data.noteIndents, o, n) });
+    return true;
+  };
+  const renameLibraryCategory = (o, n) => {
+    if (nameTaken(libraryCategories, o, n)) return false;
+    handleManageLibraryCategories({ finalOrder: libraryCategories.map(c => (c === o ? n : c)), renames: { [o]: n }, deletions: [], additions: [], indents: renameKeyIn(data.libraryIndents, o, n) });
+    return true;
+  };
+  const renameInbox = (n) => {
+    if (flatCategories.some(c => c.toLowerCase() === n.toLowerCase())) return false;
+    persistUpdate(d => ({ ...d, inboxName: n }));
+    return true;
+  };
+
+  const CAT_TABS = {
+    todo: { key: "flatCategories", indents: "categoryIndents", list: () => flatCategories },
+    note: { key: "noteCategories", indents: "noteIndents", list: () => noteCategories },
+    library: { key: "libraryCategories", indents: "libraryIndents", list: () => libraryCategories },
+  };
+  // A category plus the subcategories nested under it move together
+  const blockOf = (cats, indents, name) => {
+    const i = cats.indexOf(name);
+    if (i === -1) return [];
+    const lvl = (indents || {})[name] || 0;
+    let j = i + 1;
+    while (j < cats.length && ((indents || {})[cats[j]] || 0) > lvl) j++;
+    return cats.slice(i, j);
+  };
+  const reorderCategory = (tab, dragged, target, before) => persistUpdate(d => {
+    const cfg = CAT_TABS[tab];
+    const cats = d[cfg.key] || cfg.list();
+    const ind = d[cfg.indents] || {};
+    const block = blockOf(cats, ind, dragged);
+    if (!block.length || block.includes(target)) return null;
+    const rest = cats.filter(c => !block.includes(c));
+    let idx;
+    if (before) idx = rest.indexOf(target);
+    else { const tb = blockOf(rest, ind, target); idx = rest.indexOf(tb[tb.length - 1]) + 1; }
+    if (idx < 0) return null;
+    rest.splice(idx, 0, ...block);
+    return { ...d, [cfg.key]: rest };
+  });
+  const endCatDrag = () => { catDragRef.current = null; catDropRef.current = null; setCatDrop(null); };
+  // Put on the category heading: drag it to move the category
+  const catDragProps = (tab, cat) => (isMobile ? {} : {
+    draggable: true,
+    onDragStart: e => {
+      const a = document.activeElement;
+      if (a && a.dataset && a.dataset.renameInput !== undefined && e.currentTarget.contains(a)) { e.preventDefault(); return; }
+      e.stopPropagation();
+      catDragRef.current = { tab, cat };
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", cat);
+    },
+    onDragEnd: endCatDrag,
+  });
+  // Put on the whole category block: dropping another category above / below it
+  const catDropProps = (tab, cat) => ({
+    onDragOver: e => {
+      const dr = catDragRef.current;
+      if (!dr || dr.tab !== tab || dr.cat === cat) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      const r = e.currentTarget.getBoundingClientRect();
+      const before = e.clientY < r.top + Math.min(r.height / 2, 60);
+      const cur = catDropRef.current;
+      if (!cur || cur.tab !== tab || cur.cat !== cat || cur.before !== before) {
+        catDropRef.current = { tab, cat, before };
+        setCatDrop({ tab, cat, before });
+      }
+    },
+    onDrop: e => {
+      const dr = catDragRef.current, tgt = catDropRef.current;
+      if (!dr || !tgt || dr.tab !== tab) return;
+      e.preventDefault();
+      e.stopPropagation();
+      reorderCategory(tab, dr.cat, tgt.cat, tgt.before);
+      endCatDrag();
+    },
+  });
+  const catDropLine = (tab, cat) => (catDrop && catDrop.tab === tab && catDrop.cat === cat ? (
+    <div style={{ position: "absolute", left: 0, right: 0, [catDrop.before ? "top" : "bottom"]: -7, height: 3, background: "#185FA5", borderRadius: 2, pointerEvents: "none", zIndex: 2 }} />
+  ) : null);
+
+  const toggleLater = (cat) => persistUpdate(d => ({ ...d, laterOpen: { ...(d.laterOpen || {}), [cat]: !(d.laterOpen || {})[cat] } }));
 
   const handleDragStart = (e, section, subKey, itemId) => {
     const payload = { section, subKey, itemId };
@@ -4000,17 +4194,21 @@ export default function Planner() {
   };
   // Only update state when the drop target actually changes — prevents
   // re-render churn that can cancel the drop mid-drag.
-  const handleDragOver = (e, section, subKey, insertIndex) => {
+  // zone: "main" (the list) or "later" (the category's Later folder).
+  // insertIndex is a position in the category's full stored list.
+  const handleDragOver = (e, section, subKey, insertIndex, zone = "main") => {
+    if (catDragRef.current) return;   // a category is being dragged, not an item
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
     const cur = dropTargetRef.current;
-    if (!cur || cur.section !== section || cur.subKey !== subKey || cur.insertIndex !== insertIndex) {
-      dropTargetRef.current = { section, subKey, insertIndex };
-      setDropTarget({ section, subKey, insertIndex });
+    if (!cur || cur.section !== section || cur.subKey !== subKey || cur.insertIndex !== insertIndex || cur.zone !== zone) {
+      dropTargetRef.current = { section, subKey, insertIndex, zone };
+      setDropTarget({ section, subKey, insertIndex, zone });
     }
   };
-  const handleDrop = (e, targetSection, targetSubKey, insertIndex) => {
+  const handleDrop = (e, targetSection, targetSubKey, insertIndex, zone = "main") => {
+    if (catDragRef.current) return;
     e.preventDefault();
     e.stopPropagation();
     const drag = dragItemRef.current || dragItem;
@@ -4028,6 +4226,7 @@ export default function Planner() {
     if (srcSection === targetSection && srcSubKey === targetSubKey && srcIdx < idx) idx--;
     if (idx < 0) idx = 0;
     if (idx > targetList.length) idx = targetList.length;
+    if (targetSection === "flat" && zone === "later") item.later = true; else delete item.later;
     targetList.splice(idx, 0, item);
     persist({ ...data, todos: newTodos });
     dragItemRef.current = null;
@@ -4035,8 +4234,8 @@ export default function Planner() {
     setDragItem(null);
     setDropTarget(null);
   };
-  const isDropHere = (section, subKey, index) => dropTarget && dropTarget.section === section && dropTarget.subKey === subKey && dropTarget.insertIndex === index;
-  const isDropInSection = (section, subKey) => dropTarget && dropTarget.section === section && dropTarget.subKey === subKey;
+  const isDropHere = (section, subKey, index, zone = "main") => dropTarget && dropTarget.section === section && dropTarget.subKey === subKey && dropTarget.insertIndex === index && (dropTarget.zone || "main") === zone;
+  const isDropInSection = (section, subKey, zone) => dropTarget && dropTarget.section === section && dropTarget.subKey === subKey && (!zone || (dropTarget.zone || "main") === zone);
   const dropIndicator = <div style={{ height: 2, background: "#85B7EB", borderRadius: 1, margin: "1px 8px" }} />;
 
   // Badge shown next to a to-do that's been planned onto a calendar day.  // Items planned for a different week are dimmed and show the date, so a
@@ -4047,7 +4246,7 @@ export default function Planner() {
     const dateLabel = item.plannedWeek ? dayToDateStr(item.plannedWeek, item.plannedDay).slice(5).replace("-", "/") : "";
     return (
       <span style={{
-        fontSize: 10,
+        fontSize: 12,
         color: sameWeek ? "#3B6D11" : "#999996",
         background: sameWeek ? "#EAF3DE" : "#f2f1ee",
         padding: "1px 5px", borderRadius: 4, marginLeft: 4, whiteSpace: "nowrap",
@@ -4058,8 +4257,8 @@ export default function Planner() {
   const priorityColors = {
     "Very High": { bg: "#FCEBEB", text: "#A32D2D", border: "#F09595" },
     High: { bg: "#FAEEDA", text: "#854F0B", border: "#FAC775" },
-    Med: { bg: "#f8f8f6", text: "#666663", border: "#d4d3d0" },
-    Low: { bg: "#f8f8f6", text: "#999996", border: "#d4d3d0" },
+    Med: { bg: "#FFFDFA", text: "#666663", border: "#DDD7CC" },
+    Low: { bg: "#FFFDFA", text: "#999996", border: "#DDD7CC" },
   };
 
   // ─── RENDER ────────────────────────────────────────────────────
@@ -4118,16 +4317,16 @@ export default function Planner() {
       return override ? { ...it, ...override } : it;
     }));
     const isItemSkipped = (item) => item.skipDates && item.skipDates.includes(wkMonday);
-    const fontSize = compact ? 12 : 14;
-    const timeFontSize = compact ? 12 : 14;
+    const fontSize = compact ? 13 : 15;
+    const timeFontSize = compact ? 13 : 15;
     return (
       <div key={day}
         onDragOver={e => handlePlanDragOver(e, day, wkMonday, null)}
         onDrop={e => handlePlanDrop(e, day, wkMonday, null)}
         style={{
-        background: today ? "#E6F1FB" : "#f8f8f6", borderRadius: "8px",
+        background: today ? "#E6F1FB" : "#FFFDFA", borderRadius: "8px",
         padding: compact ? "8px 10px" : "12px 16px",
-        border: today ? "0.5px solid #85B7EB" : "0.5px solid #d4d3d0",
+        border: today ? "0.5px solid #85B7EB" : "0.5px solid #DDD7CC",
         minHeight: compact ? 90 : 60,
         overflow: "hidden",
         outline: planDropCell === planCellKey(day, wkMonday) && !(planDrag && planCellKey(planDrag.day, planDrag.monday) === planDropCell)
@@ -4136,8 +4335,8 @@ export default function Planner() {
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: compact ? 6 : 8 }}>
           <div>
-            <span style={{ fontSize: today ? 16 : 13, fontWeight: today ? 700 : 500, textDecoration: "underline", color: today ? "#185FA5" : "#1a1a1a" }}>{day}:</span>
-            <span style={{ fontSize: today ? 15 : 11, fontWeight: today ? 700 : 400, color: today ? "#185FA5" : "#999996", marginLeft: 3 }}>{formatDate(date)}</span>
+            <span style={{ fontSize: 16, fontWeight: today ? 700 : 600, color: today ? "#185FA5" : "#2B2B2B" }}>{day}</span>
+            <span style={{ fontSize: 12, fontWeight: today ? 600 : 400, color: today ? "#185FA5" : "#999996", marginLeft: 5 }}>{formatDate(date)}</span>
           </div>
           <button onClick={() => setModal({ type: "addSchedule", day })} style={{ fontSize: 16, lineHeight: 1, padding: "0 4px", border: "none", background: "transparent", color: today ? "#185FA5" : "#999996", cursor: "pointer" }} title="Add event">+</button>
         </div>
@@ -4171,7 +4370,7 @@ export default function Planner() {
               {useGutter ? (
                 <>
                   <span style={{
-                    color: skipped ? "#999996" : "#1a1a1a", fontSize: timeFontSize, fontWeight: 700,
+                    color: skipped ? "#999996" : "#2B2B2B", fontSize: timeFontSize, fontWeight: 700,
                     flex: "0 0 74px", width: 74,
                     textAlign: "right", whiteSpace: "nowrap",
                     overflow: "hidden", textOverflow: "ellipsis",
@@ -4181,8 +4380,8 @@ export default function Planner() {
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <Linkify style={{ fontWeight: item.bold ? 700 : 400, color: skipped ? "#999996" : catColor.text }}>{item.text}</Linkify>
                     <RecurrenceTag recurrence={item.recurrence} />
-                    {hasOvr && !skipped && <span style={{ fontSize: 10, color: "#999996", marginLeft: 3 }}>✎</span>}
-                    {item.endTime && <span style={{ fontSize: 11, color: "#999996", marginLeft: 5 }}>till {item.endTime}</span>}
+                    {hasOvr && !skipped && <span style={{ fontSize: 12, color: "#999996", marginLeft: 3 }}>✎</span>}
+                    {item.endTime && <span style={{ fontSize: 12, color: "#999996", marginLeft: 5 }}>till {item.endTime}</span>}
                     {item.notes && !skipped && (
                       <div style={{ fontSize: 12, color: "#999996", marginTop: 2 }}>
                         <Linkify style={{ color: "#185FA5" }}>{item.notes}</Linkify>
@@ -4192,13 +4391,13 @@ export default function Planner() {
                 </>
               ) : (
                 <>
-                  {item.time && <><span style={{ color: skipped ? "#999996" : "#1a1a1a", fontSize: timeFontSize, fontWeight: 700 }}>{item.time}{item.endTime ? `–${item.endTime}` : ""}</span>{" "}</>}
+                  {item.time && <><span style={{ color: skipped ? "#999996" : "#2B2B2B", fontSize: timeFontSize, fontWeight: 700 }}>{item.time}{item.endTime ? `–${item.endTime}` : ""}</span>{" "}</>}
                   {compact
                     ? <span style={{ fontWeight: item.bold ? 700 : 400, color: skipped ? "#999996" : catColor.text }}>{item.text}</span>
                     : <Linkify style={{ fontWeight: item.bold ? 700 : 400, color: skipped ? "#999996" : catColor.text }}>{item.text}</Linkify>
                   }
                   <RecurrenceTag recurrence={item.recurrence} />
-                  {hasOvr && !skipped && <span style={{ fontSize: 10, color: "#999996", marginLeft: 3 }}>✎</span>}
+                  {hasOvr && !skipped && <span style={{ fontSize: 12, color: "#999996", marginLeft: 3 }}>✎</span>}
                   {item.notes && !compact && !skipped && (
                     <div style={{ fontSize: 12, color: "#999996", marginTop: 2 }}>
                       <Linkify style={{ color: "#185FA5" }}>{item.notes}</Linkify>
@@ -4212,9 +4411,11 @@ export default function Planner() {
         {/* Planned todos for this day */}
         {(() => {
           const plannedItems = getPlannedForDay(day, wkMonday);
+          const liveCount = plannedItems.filter(it => !it._done).length;
           const isDropCell = planDropCell === planCellKey(day, wkMonday);
           if (plannedItems.length === 0 && !isDropCell) return null;
-          const dropIdx = isDropCell ? (planDropIdx ?? plannedItems.length) : -1;
+          const dropIdx = isDropCell ? (planDropIdx ?? liveCount) : -1;
+          let live = 0, drawn = false;
           const planIndicator = <div style={{ height: 2, background: "#85B7EB", borderRadius: 1, margin: "1px 4px" }} />;
           return (
             <>
@@ -4228,37 +4429,43 @@ export default function Planner() {
                 margin: compact ? "6px -10px -8px" : "10px -16px -12px",
                 padding: compact ? "5px 10px 7px" : "8px 16px 10px",
               }}>
-              {plannedItems.map((item, idx) => {
-                const todoColor = item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#999996" : "#999996";
+              {plannedItems.map((item) => {
+                const idx = live;                       // position among open items
+                if (!item._done) live++;
+                const showLine = dropIdx === idx && !drawn;
+                if (showLine) drawn = true;
+                const todoColor = item._done ? "#999996"
+                  : (item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#2B2B2B" : "#2B2B2B");
                 // Category tint: flat categories use their own palette color,
                 // priority levels use their priority color.
                 const srcColor = item._section === "priority"
                   ? (priorityColors[item._subKey]?.text || "#999996")
                   : getCatColor(item._subKey, flatCategories).text;
                 return (
-                  <div key={item.id}>
-                    {dropIdx === idx && planIndicator}
+                  <div key={item.id} data-planned={item.text} data-done={item._done ? "1" : "0"}>
+                    {showLine && planIndicator}
                     <div
-                      draggable
+                      draggable={!item._done}
                       onDragStart={e => handlePlanDragStart(e, day, wkMonday, item)}
                       onDragEnd={handlePlanDragEnd}
                       onDragOver={e => handlePlanDragOver(e, day, wkMonday, idx)}
                       onDrop={e => handlePlanDrop(e, day, wkMonday, idx)}
-                      title="Drag to reorder, or onto another day to reschedule"
+                      title={item._done ? "Done — uncheck to bring it back" : "Drag to reorder, or onto another day to reschedule"}
                       style={{
                         display: "flex", alignItems: "flex-start", gap: compact ? 5 : 7,
-                        fontSize: compact ? 11 : 13, lineHeight: 1.5, color: todoColor,
+                        fontSize: compact ? 13 : 15, lineHeight: 1.5, color: todoColor,
                         padding: compact ? "2px 4px" : "3px 8px", margin: "0 -4px",
-                        cursor: "grab", borderRadius: 4,
-                        fontStyle: "italic",
+                        cursor: item._done ? "default" : "grab", borderRadius: 4,
+                        fontStyle: item._done ? "italic" : "normal",
+                        fontWeight: 400,
                       }}
                       onMouseEnter={e => e.currentTarget.style.background = "rgba(0,0,0,0.05)"}
                       onMouseLeave={e => e.currentTarget.style.background = "transparent"}
                     >
                       <input
                         type="checkbox"
-                        checked={false}
-                        onChange={() => completePlannedItem(item)}
+                        checked={!!item._done}
+                        onChange={() => (item._done ? uncheckCompleted(item.id) : completePlannedItem(item))}
                         onClick={e => e.stopPropagation()}
                         title="Mark completed"
                         style={{
@@ -4269,26 +4476,25 @@ export default function Planner() {
                         }}
                       />
                       <span
-                        onClick={() => setModal({ type: "editTodo", section: item._section, subKey: item._subKey, item: { ...item, _moveTarget: "" } })}
-                        style={{ flex: 1, minWidth: 0, cursor: "pointer" }}
+                        onClick={() => { if (!item._done) setModal({ type: "editTodo", section: item._section, subKey: item._subKey, item: { ...item, _moveTarget: "" } }); }}
+                        style={{ flex: 1, minWidth: 0, cursor: item._done ? "default" : "pointer" }}
                       >
                         {item.text}
                         <span style={{
-                          fontSize: compact ? 9 : 11, color: srcColor, opacity: 0.75,
+                          fontSize: 12, color: srcColor, opacity: 0.75,
                           marginLeft: 4, fontStyle: "normal", whiteSpace: "nowrap",
                         }}>({item._subKey})</span>
                       </span>
                     </div>
-                    {idx === plannedItems.length - 1 && dropIdx === idx + 1 && planIndicator}
                   </div>
                 );
               })}
-              {/* trailing drop zone so an item can be moved to the very end */}
-              {plannedItems.length === 0 && planIndicator}
+              {/* line at the very end (after the last open item) */}
+              {isDropCell && !drawn && dropIdx === liveCount && planIndicator}
               {isDropCell && (
                 <div style={{ height: 12 }}
-                  onDragOver={e => handlePlanDragOver(e, day, wkMonday, plannedItems.length)}
-                  onDrop={e => handlePlanDrop(e, day, wkMonday, plannedItems.length)} />
+                  onDragOver={e => handlePlanDragOver(e, day, wkMonday, liveCount)}
+                  onDrop={e => handlePlanDrop(e, day, wkMonday, liveCount)} />
               )}
               </div>
             </>
@@ -4301,7 +4507,7 @@ export default function Planner() {
   const mobileDayNav = (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginBottom: 8 }}>
       <button onClick={() => stepDay(mobileDayIndex, -1, setMobileDayIndex)} style={{ fontSize: 20, padding: "2px 10px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8592;</button>
-      <span style={{ fontSize: 16, fontWeight: 600, color: "#1a1a1a", minWidth: 100, textAlign: "center" }}>
+      <span style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B", minWidth: 100, textAlign: "center" }}>
         {DAYS[mobileDayIndex]} {formatDate(weekDates[mobileDayIndex])}
       </span>
       <button onClick={() => stepDay(mobileDayIndex, 1, setMobileDayIndex)} style={{ fontSize: 20, padding: "2px 10px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8594;</button>
@@ -4319,35 +4525,35 @@ export default function Planner() {
     }}>
 
       {/* ═══ WEEKLY SCHEDULE ═══ */}
-      <div style={{ marginBottom: "1.5rem", paddingBottom: "1.5rem", borderBottom: "1.5px solid #d4d3d0" }}>
+      <div style={{ marginBottom: "1.5rem", paddingBottom: "1.5rem", borderBottom: "1.5px solid #DDD7CC" }}>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: data.hideCalendar ? 0 : 10, gap: 6 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <div style={{ fontSize: 16, fontWeight: 500, color: "#1a1a1a", textTransform: "uppercase", letterSpacing: "0.06em", textDecoration: "underline" }}>
-                {isMobile ? "Schedule" : "Weekly schedule"}
-              </div>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%", gap: 8 }}>
+            <div data-cal-title style={{ fontSize: 22, fontWeight: 600, color: "#2B2B2B", textTransform: "uppercase", letterSpacing: "0.14em" }}>
+              Calendar
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
               <button onClick={() => persist({ ...data, hideCalendar: !data.hideCalendar })} style={{
-                fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >{data.hideCalendar ? "Show" : "Hide"}</button>
               <button onClick={() => setSearchOpen(true)} title="Search (⌘K or /)" style={{
-                fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >⌕ Search</button>
               {!isMobile && !data.hideCalendar && (
                 <button onClick={() => persist({ ...data, calendarView: (data.calendarView || "week") === "week" ? "day" : "week" })} style={{
-                  fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
+                  fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
                 }}
                   onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                   onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
                 >{(data.calendarView || "week") === "week" ? "Day view" : "Week view"}</button>
               )}
               <button onClick={() => document.getElementById("ics-file-input")?.click()} style={{
-                fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
@@ -4371,7 +4577,7 @@ export default function Planner() {
               />
               <button onClick={() => {
                 const exportData = {
-                  _schema: "Weekly Planner Data Export. Structure: 'schedule' contains events by day (Mon-Sun) with time, text, category (Client/Class/Personal), recurrence (none/weekly/biweekly), notes, skipDates, weekOverrides, endDate. 'todos.priority' has items by priority level (Very High/High/Med/Low). 'todos.flat' has items by custom category. 'completed' tracks done items with timestamps and source category. 'notes' contains weekly journal entries keyed by Monday date then category. 'library' contains permanent notes keyed by category. 'weeklyTaskChecks' tracks weekly task completion. 'manualWeeklyTasks' are user-added recurring tasks. 'flatCategories'/'noteCategories'/'libraryCategories' define category order. 'categoryIndents' controls visual hierarchy of todo categories. Events with generateTask:true create weekly tasks. Events with weekOverrides have single-week changes including day moves.",
+                  _schema: "Weekly Planner Data Export. Structure: 'schedule' contains events by day (Mon-Sun) with time, text, category (Client/Class/Personal), recurrence (none/weekly/biweekly), notes, skipDates, weekOverrides, endDate. 'todos.priority' is the Inbox, with items by priority level (High/Low). Flat to-do items with later:true are parked in that category's Later folder. 'todos.flat' has items by custom category. 'completed' tracks done items with timestamps and source category. 'notes' contains weekly journal entries keyed by Monday date then category. 'library' contains permanent notes keyed by category. 'weeklyTaskChecks' tracks weekly task completion. 'manualWeeklyTasks' are user-added recurring tasks. 'flatCategories'/'noteCategories'/'libraryCategories' define category order. 'categoryIndents' controls visual hierarchy of todo categories. Events with weekOverrides have single-week changes including day moves.",
                   _exportedAt: new Date().toISOString(),
                   ...data,
                 };
@@ -4385,7 +4591,7 @@ export default function Planner() {
                 a.click();
                 URL.revokeObjectURL(url);
               }} style={{
-                fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
@@ -4398,7 +4604,7 @@ export default function Planner() {
             {weekOffset !== 0 && (
               <button onClick={() => goToWeek(0)} style={{ fontSize: 12, padding: "3px 8px", background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>This week</button>
             )}
-            <span style={{ fontSize: 15, fontWeight: 600, color: "#1a1a1a", minWidth: 130, textAlign: "center" }}>
+            <span style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B", minWidth: 130, textAlign: "center" }}>
               {formatDate(weekDates[0])} – {formatDate(weekDates[6])}
               {weekOffset !== 0 && <span style={{ fontSize: 12, fontWeight: 400, color: "#999996", marginLeft: 4 }}>({weekOffset > 0 ? "+" : ""}{weekOffset}w)</span>}
             </span>
@@ -4438,7 +4644,7 @@ export default function Planner() {
           <div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginBottom: 10 }}>
               <button onClick={() => goTo(prev)} style={{ fontSize: 20, padding: "2px 10px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8592;</button>
-              <span style={{ fontSize: 16, fontWeight: 600, color: "#1a1a1a", minWidth: 100, textAlign: "center" }}>
+              <span style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B", minWidth: 100, textAlign: "center" }}>
                 {DAYS[desktopDayIndex]} {formatDate(weekDates[desktopDayIndex])}
               </span>
               <button onClick={() => goTo(next)} style={{ fontSize: 20, padding: "2px 10px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8594;</button>
@@ -4471,28 +4677,93 @@ export default function Planner() {
         )}
       </div>
 
-      {/* ═══ TAB SWITCHER ═══ */}
-      <div style={{ display: "flex", gap: 0, marginBottom: 16, borderBottom: "1.5px solid #d4d3d0" }}>
-        {[
-          { key: "todo", label: "To-Do" },
-          { key: "notes", label: "Notes" },
-          { key: "library", label: "Library" },
-          { key: "links", label: "Links" },
-        ].map(tab => (
-          <button key={tab.key} onClick={() => setActiveTab(tab.key)} style={{
-            fontSize: 14, fontWeight: activeTab === tab.key ? 600 : 400,
-            padding: isMobile ? "8px 10px" : "8px 20px",
-            background: "transparent",
-            color: activeTab === tab.key ? "#185FA5" : "#999996",
-            border: "none",
-            borderBottom: activeTab === tab.key ? "2.5px solid #185FA5" : "2.5px solid transparent",
-            cursor: "pointer",
-            marginBottom: "-1.5px",
-            letterSpacing: "0.03em",
-            textTransform: "uppercase",
-            transition: "color 0.15s, border-color 0.15s",
-          }}>{tab.label}</button>
-        ))}
+      {/* ═══ TAB SWITCHER + that tab's tools ═══ */}
+      <div data-tabrow style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px 16px", flexWrap: "wrap", marginBottom: 18 }}>
+        <div style={{ display: "flex", gap: 4, background: "#F1EDE6", padding: 3, borderRadius: 10 }}>
+          {[
+            { key: "todo", label: "To-Do" },
+            { key: "notes", label: "Notes" },
+            { key: "library", label: "Library" },
+            { key: "links", label: "Links" },
+          ].map(tab => {
+            const on = activeTab === tab.key;
+            return (
+              <button key={tab.key} data-tab-active={on ? "1" : "0"} onClick={() => setActiveTab(tab.key)} style={{
+                fontSize: 16, fontWeight: on ? 600 : 500,
+                padding: isMobile ? "6px 10px" : "6px 18px",
+                background: on ? "#FFFDFA" : "transparent",
+                color: on ? "#2B2B2B" : "#8A8680",
+                border: "none", borderRadius: 8,
+                boxShadow: on ? "0 1px 3px rgba(60,40,10,0.12)" : "none",
+                cursor: "pointer",
+                transition: "background 0.15s, color 0.15s",
+              }}
+                onMouseEnter={e => { if (!on) e.currentTarget.style.color = "#2B2B2B"; }}
+                onMouseLeave={e => { if (!on) e.currentTarget.style.color = "#8A8680"; }}
+              >{tab.label}</button>
+            );
+          })}
+        </div>
+        <div data-tab-tools style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {activeTab === "todo" && (
+            <>
+            <button onClick={() => setModal({ type: "manageCategories" })} style={{
+              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+            }}
+              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
+            >&#9881; Categories</button>
+            {(() => {
+              const weekCompleted = data.completed.filter(it => it.completedWeek === viewingMonday || (!it.completedWeek && viewingMonday === getMondayStr(0)));
+              return (
+                <button onClick={() => persist({ ...data, showCompleted: !data.showCompleted })} style={{
+                  fontSize: 12, padding: "3px 8px",
+                  background: data.showCompleted ? "#EAF3DE" : "transparent",
+                  color: data.showCompleted ? "#3B6D11" : "#999996",
+                  borderColor: data.showCompleted ? "#C0DD97" : undefined,
+                }}>Done this week ({weekCompleted.length})</button>
+              );
+            })()}
+            <button onClick={() => persist({ ...data, showAllCompleted: !data.showAllCompleted })} style={{
+              fontSize: 12, padding: "3px 8px",
+              background: data.showAllCompleted ? "#EAF3DE" : "transparent",
+              color: data.showAllCompleted ? "#3B6D11" : "#999996",
+              borderColor: data.showAllCompleted ? "#C0DD97" : undefined,
+            }}>All completed ({data.completed.length})</button>
+            </>
+          )}
+          {activeTab === "notes" && (
+            <>
+            <button onClick={() => setModal({ type: "manageNoteCategories" })} style={{
+              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+            }}
+              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
+            >&#9881; Categories</button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button onClick={() => goToWeek(weekOffset - 1)} style={{ fontSize: 18, padding: "2px 6px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8592;</button>
+              {weekOffset !== 0 && (
+                <button onClick={() => goToWeek(0)} style={{ fontSize: 12, padding: "3px 8px", background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>This week</button>
+              )}
+              <span style={{ fontSize: 14, fontWeight: 600, color: "#2B2B2B" }}>
+                {formatDate(weekDates[0])} – {formatDate(weekDates[6])}
+                {weekOffset !== 0 && <span style={{ fontSize: 12, fontWeight: 400, color: "#999996", marginLeft: 4 }}>({weekOffset > 0 ? "+" : ""}{weekOffset}w)</span>}
+              </span>
+              <button onClick={() => goToWeek(weekOffset + 1)} style={{ fontSize: 18, padding: "2px 6px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8594;</button>
+            </div>
+            </>
+          )}
+          {activeTab === "library" && (
+            <>
+            <button onClick={() => setModal({ type: "manageLibraryCategories" })} style={{
+              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+            }}
+              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
+            >&#9881; Categories</button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* ═══ LINKS TAB ═══ */}
@@ -4521,49 +4792,11 @@ export default function Planner() {
       {/* ═══ TO-DO TAB ═══ */}
       {activeTab === "todo" && (
         <div style={{ maxWidth: 1080 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-            <button onClick={() => setModal({ type: "manageCategories" })} style={{
-              fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
-            }}
-              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
-              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
-            >&#9881; Categories</button>
-            {(() => {
-              const weekCompleted = data.completed.filter(it => it.completedWeek === viewingMonday || (!it.completedWeek && viewingMonday === getMondayStr(0)));
-              return (
-                <button onClick={() => persist({ ...data, showCompleted: !data.showCompleted })} style={{
-                  fontSize: 11, padding: "3px 8px",
-                  background: data.showCompleted ? "#EAF3DE" : "transparent",
-                  color: data.showCompleted ? "#3B6D11" : "#999996",
-                  borderColor: data.showCompleted ? "#C0DD97" : undefined,
-                }}>Done this week ({weekCompleted.length})</button>
-              );
-            })()}
-            <button onClick={() => persist({ ...data, showAllCompleted: !data.showAllCompleted })} style={{
-              fontSize: 11, padding: "3px 8px",
-              background: data.showAllCompleted ? "#EAF3DE" : "transparent",
-              color: data.showAllCompleted ? "#3B6D11" : "#999996",
-              borderColor: data.showAllCompleted ? "#C0DD97" : undefined,
-            }}>All completed ({data.completed.length})</button>
-          </div>
-
           {/* Weekly Tasks */}
           {(() => {
+            // Tasks used to be generated from client sessions ("— progress note");
+            // that's tracked elsewhere now, so only tasks you add yourself show here.
             const autoTasks = [];
-            DAYS.forEach(day => {
-              (data.schedule[day] || []).forEach(rawItem => {
-                if (rawItem.endDate && viewingMonday > rawItem.endDate) return;
-                const item = getEffectiveEvent(rawItem);
-                const effectiveDay = item.weekOverrides?.[viewingMonday]?.day || day;
-                const isAutoSession = item.category === "Client" && item.text.toLowerCase().includes("session") && !item.excludeFromTasks;
-                const isManualGenerate = item.generateTask;
-                if (!isAutoSession && !isManualGenerate) return;
-                if (item.recurrence === "none" && item.eventDate !== viewingMonday) return;
-                if (item.recurrence === "biweekly" && !isBiweeklyVisible(item.anchorDate, weekOffset)) return;
-                if (item.skipDates && item.skipDates.includes(viewingMonday)) return;
-                autoTasks.push({ id: "auto_" + item.id, text: item.text + " — progress note", sourceId: item.id, day: effectiveDay });
-              });
-            });
             const manualTasks = data.manualWeeklyTasks || [];
             const allWeeklyTasks = [...autoTasks, ...manualTasks.map(t => ({ ...t, id: t.id }))];
             const weekChecks = (data.weeklyTaskChecks || {})[viewingMonday] || {};
@@ -4578,11 +4811,11 @@ export default function Planner() {
             const checkedCount = allWeeklyTasks.filter(t => weekChecks[t.id]).length;
             return (
               <div style={{ marginBottom: 12 }}>
-                <div onClick={() => toggleCollapse("weeklyTasks")} style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", padding: "6px 0", borderBottom: "0.5px solid #d4d3d0" }}>
+                <div onClick={() => toggleCollapse("weeklyTasks")} style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", padding: "6px 0", borderBottom: "0.5px solid #DDD7CC" }}>
                   <CollapseArrow collapsed={data.collapsed.weeklyTasks} />
-                  <span style={{ fontSize: 14, fontWeight: 500, color: "#1a1a1a" }}>Weekly tasks</span>
+                  <span style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B" }}>Weekly tasks</span>
                   <button onClick={e => { e.stopPropagation(); setModal({ type: "addWeeklyTask" }); }} style={{ fontSize: 14, lineHeight: 1, padding: "0 4px", border: "none", marginLeft: 6, background: "transparent", color: "#999996", cursor: "pointer" }}>+</button>
-                  <span style={{ fontSize: 11, color: "#999996", marginLeft: 4 }}>{checkedCount}/{allWeeklyTasks.length}</span>
+                  <span style={{ fontSize: 12, color: "#999996", marginLeft: 4 }}>{checkedCount}/{allWeeklyTasks.length}</span>
                 </div>
                 {!data.collapsed.weeklyTasks && (
                   <div style={{ paddingLeft: 4, paddingTop: 6 }}>
@@ -4592,8 +4825,8 @@ export default function Planner() {
                       return (
                         <div key={task.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "3px 0 3px 8px" }}>
                           <input type="checkbox" checked={checked} onChange={() => toggleWeeklyCheck(task.id)} style={{ marginTop: 3, cursor: "pointer" }} />
-                          <span style={{ fontSize: 13, lineHeight: 1.5, flex: 1, color: checked ? "#999996" : "#1a1a1a", textDecoration: checked ? "line-through" : "none" }}>
-                            {task.day && <span style={{ fontSize: 11, color: "#999996", marginRight: 4 }}>{task.day}</span>}
+                          <span style={{ fontSize: 15, lineHeight: 1.5, flex: 1, color: checked ? "#999996" : "#2B2B2B", textDecoration: checked ? "line-through" : "none" }}>
+                            {task.day && <span style={{ fontSize: 12, color: "#999996", marginRight: 4 }}>{task.day}</span>}
                             {task.text}
                           </span>
                           {task.manual && (
@@ -4611,15 +4844,18 @@ export default function Planner() {
             );
           })()}
 
-          {/* Anytime — by priority */}
+          {/* Inbox (was "Anytime — by priority") */}
           <div style={{ marginBottom: 12 }}>
-            <div onClick={() => toggleCollapse("anytime")} style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", padding: "6px 0", borderBottom: "0.5px solid #d4d3d0" }}>
+            <div onClick={() => toggleCollapse("anytime")} data-inbox-header style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", padding: "6px 0", borderBottom: "0.5px solid #DDD7CC" }}>
               <CollapseArrow collapsed={data.collapsed.anytime} />
-              <span style={{ fontSize: 14, fontWeight: 500, color: "#1a1a1a" }}>Anytime — by priority</span>
+              <InlineName value={inboxName} onRename={renameInbox} style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B" }} />
+              {data.collapsed.anytime && (
+                <span style={{ fontSize: 12, color: "#999996", marginLeft: 6 }}>{PRIORITIES.reduce((n, p) => n + (data.todos.priority[p] || []).length, 0)}</span>
+              )}
             </div>
             {!data.collapsed.anytime && (
               <div style={{ paddingTop: 8, display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: "4px 16px" }}>
-                {[["Very High", "High"], ["Med", "Low"]].map(row => row.map(priority => {
+                {[PRIORITIES].map(row => row.map(priority => {
                   const pc = priorityColors[priority];
                   const items = data.todos.priority[priority] || [];
                   const collapseKey = "pri_" + priority;
@@ -4636,9 +4872,9 @@ export default function Planner() {
                       onDrop={e => { if (!isCollapsed) handleDrop(e, "priority", priority, items.length); }}>
                       <div onClick={() => toggleCollapse(collapseKey)} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: isCollapsed ? 0 : 4, cursor: "pointer", userSelect: "none" }}>
                         <CollapseArrow collapsed={isCollapsed} />
-                        <span style={{ fontSize: 11, fontWeight: 500, padding: "2px 8px", borderRadius: "8px", background: pc.bg, color: pc.text }}>{priority}</span>
+                        <span style={{ fontSize: 12, fontWeight: 500, padding: "2px 8px", borderRadius: "8px", background: pc.bg, color: pc.text }}>{priority}</span>
                         <button onClick={e => { e.stopPropagation(); setModal({ type: "addTodo", section: "priority", subKey: priority }); }} style={{ fontSize: 14, lineHeight: 1, padding: "0 4px", border: "none", background: "transparent", color: "#999996", cursor: "pointer" }}>+</button>
-                        {isCollapsed && items.length > 0 && <span style={{ fontSize: 11, color: "#999996" }}>{items.length}</span>}
+                        {isCollapsed && items.length > 0 && <span style={{ fontSize: 12, color: "#999996" }}>{items.length}</span>}
                       </div>
                       {!isCollapsed && (
                         <>
@@ -4655,15 +4891,15 @@ export default function Planner() {
                               <div draggable onDragStart={e => handleDragStart(e, "priority", priority, item.id)} onDragEnd={handleDragEnd}
                                 onDragOver={e => handleDragOver(e, "priority", priority, idx)} onDrop={e => handleDrop(e, "priority", priority, idx)}
                                 data-entry-id={item.id}
-                                style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "4px 0 4px 8px", cursor: "grab",
+                                style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "6px 0 6px 8px", cursor: "grab",
                                   borderRadius: 4, background: isHighlighted(item.id) ? "#FFF3BF" : "transparent", transition: "background 0.6s" }}>
-                                <input type="checkbox" checked={false} onChange={() => checkTodoItem("priority", priority, item.id)} style={{ marginTop: 3, cursor: "pointer" }} />
+                                <input type="checkbox" checked={false} onChange={() => checkTodoItem("priority", priority, item.id)} style={{ marginTop: 4, cursor: "pointer" }} />
                                 <span onClick={() => setModal({ type: "editTodo", section: "priority", subKey: priority, item: { ...item, _moveTarget: "" } })}
-                                  style={{ fontSize: 13, fontWeight: item.bold ? 700 : 400, cursor: "pointer", lineHeight: 1.5, color: item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#1a1a1a" : "#1a1a1a", flexShrink: 1, minWidth: 0 }}
+                                  style={{ fontSize: 15, fontWeight: item.bold ? 700 : 400, cursor: "pointer", lineHeight: 1.5, color: item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#2B2B2B" : "#2B2B2B", flexShrink: 1, minWidth: 0 }}
                                   onMouseEnter={e => e.currentTarget.style.textDecoration = "underline"} onMouseLeave={e => e.currentTarget.style.textDecoration = "none"}>{item.text}</span>
                                 {plannedBadge(item)}
                                 <span style={{ flex: 1 }} />
-                                <span style={{ fontSize: 10, color: "#999996", cursor: "grab", padding: "2px 2px", userSelect: "none" }}>&#8942;</span>
+                                <span style={{ fontSize: 12, color: "#999996", cursor: "grab", padding: "2px 2px", userSelect: "none" }}>&#8942;</span>
                               </div>
                               {idx === items.length - 1 && isDropHere("priority", priority, idx + 1) && dropIndicator}
                             </div>
@@ -4683,26 +4919,55 @@ export default function Planner() {
             const hiddenCats = getHiddenSet(flatCategories, data.categoryIndents, data.hiddenNested);
             return flatCategories.map((cat, catIdx) => {
               if (hiddenCats.has(cat)) return null;
-              const items = data.todos.flat[cat] || [];
+              const all = data.todos.flat[cat] || [];
+              const items = all.filter(it => !it.later);
+              const laterItems = all.filter(it => it.later);
+              const laterOpen = !!(data.laterOpen || {})[cat];
+              // display position → position in the stored list
+              const realIdx = (list, i, zone) => (i < list.length
+                ? all.indexOf(list[i])
+                : (list.length ? all.indexOf(list[list.length - 1]) + 1 : (zone === "later" ? all.length : 0)));
+              const mainEnd = realIdx(items, items.length, "main");
               const cc = getCatColor(cat, flatCategories);
               const indent = (data.categoryIndents || {})[cat] || 0;
               const children = getChildCategories(flatCategories, data.categoryIndents, catIdx);
               const nestedHidden = (data.hiddenNested || {})[cat];
+              const row = (item, rIdx, zone, endIdx) => (
+                <div key={item.id}>
+                  {isDropHere("flat", cat, rIdx, zone) && dropIndicator}
+                  <div draggable onDragStart={e => handleDragStart(e, "flat", cat, item.id)} onDragEnd={handleDragEnd}
+                    onDragOver={e => handleDragOver(e, "flat", cat, rIdx, zone)} onDrop={e => handleDrop(e, "flat", cat, rIdx, zone)}
+                    data-entry-id={item.id}
+                    style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "6px 0 6px 8px", cursor: "grab",
+                      borderRadius: 4, background: isHighlighted(item.id) ? "#FFF3BF" : "transparent", transition: "background 0.6s" }}>
+                    <input type="checkbox" checked={false} onChange={() => checkTodoItem("flat", cat, item.id)} style={{ marginTop: 4, cursor: "pointer" }} />
+                    <span onClick={() => setModal({ type: "editTodo", section: "flat", subKey: cat, item: { ...item, _moveTarget: "" } })}
+                      style={{ fontSize: 15, fontWeight: item.bold ? 700 : 400, cursor: "pointer", lineHeight: 1.5, color: item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#2B2B2B" : (zone === "later" ? "#666663" : "#2B2B2B"), flexShrink: 1, minWidth: 0 }}
+                      onMouseEnter={e => e.currentTarget.style.textDecoration = "underline"} onMouseLeave={e => e.currentTarget.style.textDecoration = "none"}>{item.text}</span>
+                    {plannedBadge(item)}
+                    <span style={{ flex: 1 }} />
+                    <span style={{ fontSize: 12, color: "#999996", cursor: "grab", padding: "2px 2px", userSelect: "none" }}>&#8942;</span>
+                  </div>
+                  {endIdx !== null && isDropHere("flat", cat, endIdx, zone) && dropIndicator}
+                </div>
+              );
               return (
-              <div key={cat} style={{ marginBottom: 12, marginLeft: indent * 24 }}>
-                <div onClick={() => toggleCollapse(cat)}
-                  onDragOver={e => { if (data.collapsed[cat]) handleDragOver(e, "flat", cat, items.length); }}
-                  onDrop={e => { if (data.collapsed[cat]) handleDrop(e, "flat", cat, items.length); }}
+              <div key={cat} data-todo-cat={cat} {...catDropProps("todo", cat)} style={{ marginBottom: 12, marginLeft: indent * 24, position: "relative" }}>
+                {catDropLine("todo", cat)}
+                <div onClick={() => toggleCollapse(cat)} {...catDragProps("todo", cat)}
+                  onDragOver={e => { if (data.collapsed[cat]) handleDragOver(e, "flat", cat, mainEnd, "main"); }}
+                  onDrop={e => { if (data.collapsed[cat]) handleDrop(e, "flat", cat, mainEnd, "main"); }}
+                  title="Click to open or close · drag to move the category"
                   style={{
                     display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
-                    padding: "6px 0", borderBottom: "0.5px solid #d4d3d0",
+                    padding: "6px 0", borderBottom: "0.5px solid #DDD7CC",
                     background: data.collapsed[cat] && isDropInSection("flat", cat) ? "#F4F9FE" : "transparent",
                     borderRadius: 4,
                   }}>
                   <CollapseArrow collapsed={data.collapsed[cat]} />
-                  <span style={{ fontSize: indent > 0 ? 13 : 14, fontWeight: 500, color: indent > 0 ? "#666663" : "#1a1a1a" }}>{cat}</span>
+                  <InlineName value={cat} onRename={n => renameTodoCategory(cat, n)} style={{ fontSize: 16, fontWeight: indent > 0 ? 500 : 600, color: indent > 0 ? "#666663" : "#2B2B2B" }} />
                   <button onClick={e => { e.stopPropagation(); setModal({ type: "addTodo", section: "flat", subKey: cat }); }} style={{ fontSize: 14, lineHeight: 1, padding: "0 4px", border: "none", marginLeft: 6, background: "transparent", color: "#999996", cursor: "pointer" }}>+</button>
-                  <span style={{ fontSize: 11, color: "#999996", marginLeft: 4 }}>{items.length}</span>
+                  <span style={{ fontSize: 12, color: "#999996", marginLeft: 4 }}>{items.length}</span>
                   {children.length > 0 && (
                     <NestedToggle hidden={nestedHidden} count={children.length} onClick={() => toggleHiddenNested(cat)} />
                   )}
@@ -4710,39 +4975,47 @@ export default function Planner() {
                 {!data.collapsed[cat] && (
                   <div style={{
                     paddingLeft: 4, paddingTop: 6, borderRadius: 6,
-                    background: isDropInSection("flat", cat) ? "#F4F9FE" : "transparent",
-                    outline: isDropInSection("flat", cat) ? "1px dashed #85B7EB" : "1px dashed transparent",
+                    background: isDropInSection("flat", cat, "main") ? "#F4F9FE" : "transparent",
+                    outline: isDropInSection("flat", cat, "main") ? "1px dashed #85B7EB" : "1px dashed transparent",
                     transition: "background 0.1s",
                   }}
-                    onDragOver={e => handleDragOver(e, "flat", cat, items.length)}
-                    onDrop={e => handleDrop(e, "flat", cat, items.length)}>
+                    onDragOver={e => handleDragOver(e, "flat", cat, mainEnd, "main")}
+                    onDrop={e => handleDrop(e, "flat", cat, mainEnd, "main")}>
                     {items.length === 0 && (
                       <div
-                        onDragOver={e => handleDragOver(e, "flat", cat, 0)}
-                        onDrop={e => handleDrop(e, "flat", cat, 0)}
+                        onDragOver={e => handleDragOver(e, "flat", cat, mainEnd, "main")}
+                        onDrop={e => handleDrop(e, "flat", cat, mainEnd, "main")}
                         style={{ fontSize: 12, color: "#999996", fontStyle: "italic", borderRadius: 4, padding: "8px 8px", minHeight: 28 }}
                       >nothing here</div>
                     )}
-                    {items.map((item, idx) => (
-                      <div key={item.id}>
-                        {isDropHere("flat", cat, idx) && dropIndicator}
-                        <div draggable onDragStart={e => handleDragStart(e, "flat", cat, item.id)} onDragEnd={handleDragEnd}
-                          onDragOver={e => handleDragOver(e, "flat", cat, idx)} onDrop={e => handleDrop(e, "flat", cat, idx)}
-                          data-entry-id={item.id}
-                          style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "4px 0 4px 8px", cursor: "grab",
-                            borderRadius: 4, background: isHighlighted(item.id) ? "#FFF3BF" : "transparent", transition: "background 0.6s" }}>
-                          <input type="checkbox" checked={false} onChange={() => checkTodoItem("flat", cat, item.id)} style={{ marginTop: 3, cursor: "pointer" }} />
-                          <span onClick={() => setModal({ type: "editTodo", section: "flat", subKey: cat, item: { ...item, _moveTarget: "" } })}
-                            style={{ fontSize: 13, fontWeight: item.bold ? 700 : 400, cursor: "pointer", lineHeight: 1.5, color: item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#1a1a1a" : "#1a1a1a", flexShrink: 1, minWidth: 0 }}
-                            onMouseEnter={e => e.currentTarget.style.textDecoration = "underline"} onMouseLeave={e => e.currentTarget.style.textDecoration = "none"}>{item.text}</span>
-                          {plannedBadge(item)}
-                          <span style={{ flex: 1 }} />
-                          <span style={{ fontSize: 10, color: "#999996", cursor: "grab", padding: "2px 2px", userSelect: "none" }}>&#8942;</span>
-                        </div>
-                        {idx === items.length - 1 && isDropHere("flat", cat, idx + 1) && dropIndicator}
+                    {items.map((item, idx) => row(item, realIdx(items, idx, "main"), "main", idx === items.length - 1 ? mainEnd : null))}
+                    {items.length > 0 && <div style={{ height: 10 }} onDragOver={e => handleDragOver(e, "flat", cat, mainEnd, "main")} onDrop={e => handleDrop(e, "flat", cat, mainEnd, "main")} />}
+
+                    {/* Later — parked items, closed by default */}
+                    <div data-later={cat}
+                      onDragOver={e => handleDragOver(e, "flat", cat, all.length, "later")}
+                      onDrop={e => handleDrop(e, "flat", cat, all.length, "later")}
+                      style={{ borderRadius: 6, marginTop: 2, marginBottom: 4,
+                        background: isDropInSection("flat", cat, "later") ? "#F4F9FE" : "transparent",
+                        outline: isDropInSection("flat", cat, "later") ? "1px dashed #85B7EB" : "1px dashed transparent" }}>
+                      <div onClick={() => toggleLater(cat)} data-later-toggle={cat}
+                        title={laterOpen ? "Close Later" : "Open Later — items parked for another time"}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 2, padding: "2px 8px", fontSize: 12, color: "#999996", cursor: "pointer", userSelect: "none", borderRadius: 4 }}
+                        onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; }}
+                        onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}>
+                        <CollapseArrow collapsed={!laterOpen} />
+                        <span>Later</span>
+                        {laterItems.length > 0 && <span style={{ fontSize: 12, marginLeft: 4 }}>{laterItems.length}</span>}
                       </div>
-                    ))}
-                    {items.length > 0 && <div style={{ height: 16 }} onDragOver={e => handleDragOver(e, "flat", cat, items.length)} onDrop={e => handleDrop(e, "flat", cat, items.length)} />}
+                      {laterOpen && (
+                        <div style={{ paddingLeft: 14, paddingBottom: 4 }}>
+                          {laterItems.length === 0 && (
+                            <div style={{ fontSize: 12, color: "#b4b2a9", fontStyle: "italic", padding: "4px 8px" }}>drag items here to park them</div>
+                          )}
+                          {laterItems.map((item, idx) => row(item, realIdx(laterItems, idx, "later"), "later", idx === laterItems.length - 1 ? all.length : null))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -4754,14 +5027,14 @@ export default function Planner() {
           {data.showCompleted && (() => {
             const weekCompleted = data.completed.filter(it => it.completedWeek === viewingMonday || (!it.completedWeek && viewingMonday === getMondayStr(0)));
             return (
-              <div style={{ marginTop: 16, padding: "12px", background: "#f8f8f6", borderRadius: "8px" }}>
+              <div style={{ marginTop: 16, padding: "12px", background: "#FFFDFA", borderRadius: "8px" }}>
                 <div style={{ fontSize: 13, fontWeight: 500, color: "#666663", marginBottom: 8 }}>Done this week ({formatDate(weekDates[0])} – {formatDate(weekDates[6])})</div>
                 {weekCompleted.length === 0 && <div style={{ fontSize: 12, color: "#999996", fontStyle: "italic" }}>nothing completed this week</div>}
                 {weekCompleted.slice().reverse().map(item => (
                   <div key={item.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "3px 0 3px 4px" }}>
                     <input type="checkbox" checked={true} onChange={() => uncheckCompleted(item.id)} style={{ marginTop: 3, cursor: "pointer" }} />
-                    <span style={{ fontSize: 13, color: "#999996", textDecoration: "line-through", lineHeight: 1.5 }}>{item.text}</span>
-                    <span style={{ fontSize: 11, color: "#999996", marginLeft: "auto", whiteSpace: "nowrap" }}>{formatCompletedDate(item.completedAt)}</span>
+                    <span style={{ fontSize: 15, color: "#999996", textDecoration: "line-through", lineHeight: 1.5 }}>{item.text}</span>
+                    <span style={{ fontSize: 12, color: "#999996", marginLeft: "auto", whiteSpace: "nowrap" }}>{formatCompletedDate(item.completedAt)}</span>
                   </div>
                 ))}
               </div>
@@ -4770,15 +5043,15 @@ export default function Planner() {
 
           {/* All completed */}
           {data.showAllCompleted && (
-            <div style={{ marginTop: 16, padding: "12px", background: "#f8f8f6", borderRadius: "8px" }}>
+            <div style={{ marginTop: 16, padding: "12px", background: "#FFFDFA", borderRadius: "8px" }}>
               <div style={{ fontSize: 13, fontWeight: 500, color: "#666663", marginBottom: 8 }}>All completed</div>
               {data.completed.length === 0 && <div style={{ fontSize: 12, color: "#999996", fontStyle: "italic" }}>nothing completed yet</div>}
               {data.completed.slice().reverse().map(item => (
                 <div key={item.id} data-entry-id={"done-" + item.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "3px 0 3px 4px",
                   borderRadius: 4, background: isHighlighted("done-" + item.id) ? "#FFF3BF" : "transparent", transition: "background 0.6s" }}>
                   <input type="checkbox" checked={true} onChange={() => uncheckCompleted(item.id)} style={{ marginTop: 3, cursor: "pointer" }} />
-                  <span style={{ fontSize: 13, color: "#999996", textDecoration: "line-through", lineHeight: 1.5 }}>{item.text}</span>
-                  <span style={{ fontSize: 11, color: "#999996", marginLeft: "auto", whiteSpace: "nowrap" }}>{formatCompletedDate(item.completedAt)}</span>
+                  <span style={{ fontSize: 15, color: "#999996", textDecoration: "line-through", lineHeight: 1.5 }}>{item.text}</span>
+                  <span style={{ fontSize: 12, color: "#999996", marginLeft: "auto", whiteSpace: "nowrap" }}>{formatCompletedDate(item.completedAt)}</span>
                 </div>
               ))}
             </div>
@@ -4789,26 +5062,6 @@ export default function Planner() {
       {/* ═══ NOTES TAB ═══ */}
       {activeTab === "notes" && (
         <div style={{ maxWidth: 880 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-            <button onClick={() => setModal({ type: "manageNoteCategories" })} style={{
-              fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
-            }}
-              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
-              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
-            >&#9881; Categories</button>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <button onClick={() => goToWeek(weekOffset - 1)} style={{ fontSize: 18, padding: "2px 6px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8592;</button>
-              {weekOffset !== 0 && (
-                <button onClick={() => goToWeek(0)} style={{ fontSize: 12, padding: "3px 8px", background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>This week</button>
-              )}
-              <span style={{ fontSize: 14, fontWeight: 600, color: "#1a1a1a" }}>
-                {formatDate(weekDates[0])} – {formatDate(weekDates[6])}
-                {weekOffset !== 0 && <span style={{ fontSize: 12, fontWeight: 400, color: "#999996", marginLeft: 4 }}>({weekOffset > 0 ? "+" : ""}{weekOffset}w)</span>}
-              </span>
-              <button onClick={() => goToWeek(weekOffset + 1)} style={{ fontSize: 18, padding: "2px 6px", border: "none", background: "transparent", color: "#666663", cursor: "pointer", fontWeight: 700 }}>&#8594;</button>
-            </div>
-          </div>
-
           {(() => {
             const hiddenCats = getHiddenSet(noteCategories, data.noteIndents, data.noteHiddenNested);
             return noteCategories.map((cat, catIdx) => {
@@ -4822,19 +5075,22 @@ export default function Planner() {
             const children = getChildCategories(noteCategories, data.noteIndents, catIdx);
             const nestedHidden = (data.noteHiddenNested || {})[cat];
             return (
-              <div key={cat} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24 }}>
-                <div onClick={() => toggleNoteCollapse(cat)} data-cat-header={cat} {...categoryDropProps("note", cat, viewingMonday)} style={{
+              <div key={cat} {...catDropProps("note", cat)} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24, position: "relative" }}>
+                {catDropLine("note", cat)}
+                <div onClick={() => toggleNoteCollapse(cat)} data-cat-header={cat} {...catDragProps("note", cat)} {...categoryDropProps("note", cat, viewingMonday)}
+                  title="Click to open or close · drag to move the category"
+                  style={{
                   display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
-                  padding: "6px 0", borderBottom: "0.5px solid #d4d3d0",
+                  padding: "6px 0", borderBottom: "0.5px solid #DDD7CC",
                   ...headerDropStyle(cat),
                 }}>
                   <CollapseArrow collapsed={isCollapsed} />
-                  <span style={{ fontSize: indent > 0 ? 13 : 14, fontWeight: 500, color: indent > 0 ? "#666663" : "#1a1a1a" }}>{cat}</span>
+                  <InlineName value={cat} onRename={n => renameNoteCategory(cat, n)} style={{ fontSize: 16, fontWeight: indent > 0 ? 500 : 600, color: indent > 0 ? "#666663" : "#2B2B2B" }} />
                   <button onClick={e => { e.stopPropagation(); setModal({ type: "addNote", category: cat }); }} style={{
                     fontSize: 14, lineHeight: 1, padding: "0 4px", border: "none", marginLeft: 6,
                     background: "transparent", color: "#999996", cursor: "pointer",
                   }}>+</button>
-                  <span style={{ fontSize: 11, color: "#999996", marginLeft: 4 }}>{entries.length}</span>
+                  <span style={{ fontSize: 12, color: "#999996", marginLeft: 4 }}>{entries.length}</span>
                   {!isCollapsed && expandAllButton("note", cat, viewingMonday, entries)}
                   {children.length > 0 && (
                     <NestedToggle hidden={nestedHidden} count={children.length} onClick={() => toggleNoteHiddenNested(cat)} />
@@ -4866,16 +5122,6 @@ export default function Planner() {
       {/* ═══ LIBRARY TAB ═══ */}
       {activeTab === "library" && (
         <div style={{ maxWidth: 880 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <button onClick={() => setModal({ type: "manageLibraryCategories" })} style={{
-              fontSize: 11, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#d4d3d0", cursor: "pointer",
-            }}
-              onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
-              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
-            >&#9881; Categories</button>
-            <span style={{ fontSize: 12, color: "#999996" }}>Permanent notes — not tied to any week</span>
-          </div>
-
           {(() => {
             const hiddenCats = getHiddenSet(libraryCategories, data.libraryIndents, data.libraryHiddenNested);
             return libraryCategories.map((cat, catIdx) => {
@@ -4887,19 +5133,22 @@ export default function Planner() {
             const children = getChildCategories(libraryCategories, data.libraryIndents, catIdx);
             const nestedHidden = (data.libraryHiddenNested || {})[cat];
             return (
-              <div key={cat} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24 }}>
-                <div onClick={() => toggleLibraryCollapse(cat)} data-cat-header={cat} {...categoryDropProps("library", cat, null)} style={{
+              <div key={cat} {...catDropProps("library", cat)} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24, position: "relative" }}>
+                {catDropLine("library", cat)}
+                <div onClick={() => toggleLibraryCollapse(cat)} data-cat-header={cat} {...catDragProps("library", cat)} {...categoryDropProps("library", cat, null)}
+                  title="Click to open or close · drag to move the category"
+                  style={{
                   display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
-                  padding: "6px 0", borderBottom: "0.5px solid #d4d3d0",
+                  padding: "6px 0", borderBottom: "0.5px solid #DDD7CC",
                   ...headerDropStyle(cat),
                 }}>
                   <CollapseArrow collapsed={isCollapsed} />
-                  <span style={{ fontSize: indent > 0 ? 13 : 14, fontWeight: 500, color: indent > 0 ? "#666663" : "#1a1a1a" }}>{cat}</span>
+                  <InlineName value={cat} onRename={n => renameLibraryCategory(cat, n)} style={{ fontSize: 16, fontWeight: indent > 0 ? 500 : 600, color: indent > 0 ? "#666663" : "#2B2B2B" }} />
                   <button onClick={e => { e.stopPropagation(); setModal({ type: "addLibrary", category: cat }); }} style={{
                     fontSize: 14, lineHeight: 1, padding: "0 4px", border: "none", marginLeft: 6,
                     background: "transparent", color: "#999996", cursor: "pointer",
                   }}>+</button>
-                  <span style={{ fontSize: 11, color: "#999996", marginLeft: 4 }}>{entries.length}</span>
+                  <span style={{ fontSize: 12, color: "#999996", marginLeft: 4 }}>{entries.length}</span>
                   {!isCollapsed && expandAllButton("library", cat, null, entries)}
                   {children.length > 0 && (
                     <NestedToggle hidden={nestedHidden} count={children.length} onClick={() => toggleLibraryHiddenNested(cat)} />
@@ -4960,19 +5209,19 @@ export default function Planner() {
                     {modal.events.map((ev, idx) => (
                       <div key={idx} style={{
                         display: "flex", alignItems: "flex-start", gap: 8,
-                        padding: "8px 10px", background: selected[idx] ? "#f8f8f6" : "transparent",
-                        borderRadius: 8, border: selected[idx] ? "1px solid #d4d3d0" : "1px solid transparent",
+                        padding: "8px 10px", background: selected[idx] ? "#FFFDFA" : "transparent",
+                        borderRadius: 8, border: selected[idx] ? "1px solid #DDD7CC" : "1px solid transparent",
                         opacity: selected[idx] ? 1 : 0.5,
                       }}>
                         <input type="checkbox" checked={selected[idx]} onChange={() => toggleSelect(idx)}
                           style={{ marginTop: 3, cursor: "pointer" }} />
                         <div style={{ flex: 1 }}>
-                          <div style={{ fontSize: 13, fontWeight: 500, color: "#1a1a1a" }}>
+                          <div style={{ fontSize: 13, fontWeight: 500, color: "#2B2B2B" }}>
                             <span style={{ fontWeight: 700 }}>{ev.dayKey} {ev.time}{ev.endTime ? `–${ev.endTime}` : ""}</span>{" "}
                             {ev.text}
                           </div>
-                          {ev.notes && <div style={{ fontSize: 11, color: "#999996", marginTop: 2 }}>{ev.notes.slice(0, 80)}{ev.notes.length > 80 ? "..." : ""}</div>}
-                          <div style={{ fontSize: 11, color: "#999996", marginTop: 2 }}>
+                          {ev.notes && <div style={{ fontSize: 12, color: "#999996", marginTop: 2 }}>{ev.notes.slice(0, 80)}{ev.notes.length > 80 ? "..." : ""}</div>}
+                          <div style={{ fontSize: 12, color: "#999996", marginTop: 2 }}>
                             {ev.recurrence === "weekly" ? "Repeats weekly" : ev.recurrence === "biweekly" ? "Repeats biweekly" : "One-time"}
                             {ev.eventDate ? ` · Week of ${ev.eventDate}` : ""}
                           </div>
@@ -4981,7 +5230,7 @@ export default function Planner() {
                           const next = [...categories];
                           next[idx] = e.target.value;
                           setCategories(next);
-                        }} style={{ fontSize: 11, padding: "3px 6px", marginTop: 2 }}>
+                        }} style={{ fontSize: 12, padding: "3px 6px", marginTop: 2 }}>
                           {EVENT_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
                       </div>
@@ -4992,7 +5241,7 @@ export default function Planner() {
                     <button onClick={handleImport} disabled={selectedCount === 0} style={{
                       background: selectedCount > 0 ? "#E6F1FB" : "#f2f1ee",
                       color: selectedCount > 0 ? "#185FA5" : "#999996",
-                      borderColor: selectedCount > 0 ? "#85B7EB" : "#d4d3d0",
+                      borderColor: selectedCount > 0 ? "#85B7EB" : "#DDD7CC",
                     }}>Import {selectedCount} event{selectedCount !== 1 ? "s" : ""}</button>
                   </div>
                 </div>
@@ -5033,6 +5282,7 @@ export default function Planner() {
           <TodoItemForm item={modal.item}
             viewingMonday={viewingMonday}
             categories={allMoveTargets.filter(c => c !== modal.subKey)}
+            allowLater={modal.section === "flat"}
             onSave={updates => editTodoItem(modal.section, modal.subKey, modal.item.id, updates)}
             onCancel={() => setModal(null)}
             onDelete={() => deleteTodoItem(modal.section, modal.subKey, modal.item.id)} />

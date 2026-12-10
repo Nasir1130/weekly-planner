@@ -6,8 +6,8 @@
 
 html, body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: #FAF8F5;
+  color: #2B2B2B;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -18,10 +18,10 @@ input, select, textarea, button {
 
 input[type="text"], input[type="search"], input:not([type]), textarea {
   padding: 8px 10px;
-  border: 1px solid #d4d3d0;
+  border: 1px solid #DDD7CC;
   border-radius: 6px;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: #FFFDFA;
+  color: #2B2B2B;
   outline: none;
   width: 100%;
 }
@@ -32,15 +32,15 @@ input:focus, textarea:focus {
 
 button {
   padding: 6px 12px;
-  border: 1px solid #d4d3d0;
+  border: 1px solid #DDD7CC;
   border-radius: 6px;
   background: transparent;
-  color: #1a1a1a;
+  color: #2B2B2B;
   cursor: pointer;
 }
 
 button:hover {
-  background: #f2f1ee;
+  background: #F1EDE6;
 }
 
 input[type="checkbox"] {
@@ -51,9 +51,9 @@ input[type="checkbox"] {
 
 select {
   padding: 6px 8px;
-  border: 1px solid #d4d3d0;
+  border: 1px solid #DDD7CC;
   border-radius: 6px;
-  background: #ffffff;
-  color: #1a1a1a;
+  background: #FFFDFA;
+  color: #2B2B2B;
   outline: none;
 }
