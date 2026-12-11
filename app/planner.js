@@ -2373,6 +2373,85 @@ function orderEntries(kind, list) {
   return [...placed, ...loose];
 }
 
+// ─── KEYBOARD SHORTCUTS ──────────────────────────────────────────
+const SHORTCUTS = [
+  ["1 / 2 / 3", "To-Do / Notes / Library"],
+  ["D", "Day view ⇄ Week view"],
+  ["← / →", "Previous / next week (day, in Day view)"],
+  ["T", "New to-do — pick a category"],
+  ["N", "New note — pick a category"],
+  ["P", "New Library page — pick a category"],
+  ["⌘K or /", "Search"],
+  ["?", "Show this list"],
+];
+
+// Small "which category?" chooser: type to filter, ↑↓ + Enter, or press 1–9
+function QuickPicker({ title, options, onPick, onClose }) {
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState(0);
+  const backdropRef = useRef(null);
+  const list = options.filter(o => o.label.toLowerCase().includes(q.trim().toLowerCase()));
+  useEffect(() => { setSel(0); }, [q]);
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); onClose(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setSel(i => Math.min(i + 1, list.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setSel(i => Math.max(i - 1, 0)); }
+    else if (e.key === "Enter") { e.preventDefault(); if (list[sel]) onPick(list[sel]); }
+    else if (!q && /^[1-9]$/.test(e.key) && list[Number(e.key) - 1]) { e.preventDefault(); onPick(list[Number(e.key) - 1]); }
+  };
+  return (
+    <div ref={backdropRef} data-quick-picker
+      onMouseDown={e => { if (e.target === backdropRef.current) onClose(); }}
+      style={{ position: "fixed", inset: 0, zIndex: 5000, background: "rgba(40,30,15,0.28)", display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "14vh 1rem 1rem" }}>
+      <div style={{ width: "100%", maxWidth: 380, background: "#FFFDFA", borderRadius: 12, border: "1px solid #DDD7CC", boxShadow: "0 18px 50px rgba(0,0,0,0.22)", overflow: "hidden" }}>
+        <div style={{ padding: "12px 14px 8px", fontSize: 16, fontWeight: 600, color: "#2B2B2B" }}>{title}</div>
+        <div style={{ padding: "0 14px 8px" }}>
+          <input autoFocus value={q} onChange={e => setQ(e.target.value)} onKeyDown={onKeyDown}
+            placeholder="Type to filter, or press a number" aria-label="Filter categories" style={{ fontSize: 15 }} />
+        </div>
+        <div style={{ maxHeight: "50vh", overflowY: "auto", paddingBottom: 6 }}>
+          {list.length === 0 && <div style={{ padding: "8px 16px", fontSize: 13, color: "#999996" }}>No matching category</div>}
+          {list.map((o, i) => (
+            <div key={o.key} data-pick={o.label} onMouseEnter={() => setSel(i)} onClick={() => onPick(o)}
+              style={{
+                display: "flex", alignItems: "center", gap: 10, padding: "7px 16px", cursor: "pointer",
+                background: i === sel ? "#EEF4FB" : "transparent", paddingLeft: 16 + (o.indent || 0) * 14,
+              }}>
+              <span style={{ width: 16, fontSize: 12, color: "#999996", textAlign: "right", flexShrink: 0 }}>{!q && i < 9 ? i + 1 : ""}</span>
+              {o.color && <span style={{ width: 8, height: 8, borderRadius: 4, background: o.color, flexShrink: 0 }} />}
+              <span style={{ fontSize: 15, color: "#2B2B2B" }}>{o.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ShortcutsHelp({ onClose }) {
+  const backdropRef = useRef(null);
+  return (
+    <div ref={backdropRef} data-shortcuts-help onMouseDown={e => { if (e.target === backdropRef.current) onClose(); }}
+      style={{ position: "fixed", inset: 0, zIndex: 5000, background: "rgba(40,30,15,0.28)", display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "14vh 1rem 1rem" }}>
+      <div style={{ width: "100%", maxWidth: 420, background: "#FFFDFA", borderRadius: 12, border: "1px solid #DDD7CC", boxShadow: "0 18px 50px rgba(0,0,0,0.22)", padding: "14px 18px 16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <span style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B" }}>Keyboard shortcuts</span>
+          <button onClick={onClose} style={{ border: "none", fontSize: 16, padding: "0 6px", color: "#999996" }} aria-label="Close">×</button>
+        </div>
+        {SHORTCUTS.map(([k, what]) => (
+          <div key={k} style={{ display: "flex", gap: 14, padding: "5px 0", fontSize: 15, color: "#2B2B2B" }}>
+            <span style={{ width: 92, flexShrink: 0 }}>
+              <kbd style={{ fontFamily: "inherit", fontSize: 13, padding: "1px 7px", border: "1px solid #DDD7CC", borderBottomWidth: 2, borderRadius: 5, background: "#FAF8F5" }}>{k}</kbd>
+            </span>
+            <span>{what}</span>
+          </div>
+        ))}
+        <div style={{ fontSize: 12, color: "#999996", marginTop: 10 }}>Shortcuts work whenever you're not typing in a field.</div>
+      </div>
+    </div>
+  );
+}
+
 // ─── LINKS TAB ───────────────────────────────────────────────────
 function LinksManager({ links, findPage, usage, onRename, onScope, onRemove, onOpenPage, onCreatePage, onOpenRef, getCatColor }) {
   const [openId, setOpenId] = useState(null);
@@ -2673,6 +2752,9 @@ export default function Planner() {
   // Open floating note panels: { pid, kind: "note"|"library", category, weekKey, entryId, isNew, initialText, initialPos, z }
   const [floatingNotes, setFloatingNotes] = useState([]);
   const restoredPanelsRef = useRef(false);
+  const [quickPick, setQuickPick] = useState(null);     // { kind: "todo" | "note" | "library" }
+  const [showKeys, setShowKeys] = useState(false);
+  const shortcutRef = useRef(null);                      // set each render with the current state
   // Dragging a category heading to reorder categories (To-Do, Notes, Library)
   const catDragRef = useRef(null);
   const catDropRef = useRef(null);
@@ -2753,6 +2835,13 @@ export default function Planner() {
 
   const weekDates = getWeekDates(weekOffset);
   const viewingMonday = getMondayStr(weekOffset);
+
+  // Single-key shortcuts (see SHORTCUTS); the handler is rebuilt every render
+  useEffect(() => {
+    const onKey = (e) => { if (shortcutRef.current) shortcutRef.current(e); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // ⌘K / Ctrl+K anywhere, or "/" when not typing, opens search
   useEffect(() => {
@@ -4074,6 +4163,57 @@ export default function Planner() {
   const allMoveTargets = [...PRIORITIES, ...flatCategories];
   const inboxName = data.inboxName || "Inbox";
 
+  // ─── KEYBOARD SHORTCUTS ───
+  shortcutRef.current = (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target, tag = t && t.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (t && t.isContentEditable)) return;
+    if (showKeys) { if (e.key === "Escape" || e.key === "?") { e.preventDefault(); setShowKeys(false); } return; }
+    if (modal || searchOpen || quickPick) return;
+    const view = data.calendarView || "week";
+    const step = (delta) => {
+      if (isMobile) stepDay(mobileDayIndex, delta, setMobileDayIndex);
+      else if (view === "day") stepDay(desktopDayIndex, delta, setDesktopDayIndex);
+      else goToWeek(weekOffset + delta);
+    };
+    const actions = {
+      "1": () => setActiveTab("todo"),
+      "2": () => setActiveTab("notes"),
+      "3": () => setActiveTab("library"),
+      "d": () => { if (!isMobile) persist({ ...data, calendarView: view === "week" ? "day" : "week", hideCalendar: false }); },
+      "ArrowLeft": () => step(-1),
+      "ArrowRight": () => step(1),
+      "t": () => setQuickPick({ kind: "todo" }),
+      "n": () => setQuickPick({ kind: "note" }),
+      "p": () => setQuickPick({ kind: "library" }),
+      "?": () => setShowKeys(true),
+    };
+    const act = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    if (act) { e.preventDefault(); act(); }
+  };
+  const quickPickConfig = () => {
+    if (!quickPick) return null;
+    if (quickPick.kind === "todo") return {
+      title: "New to-do in…",
+      options: [
+        ...PRIORITIES.map(p => ({ key: "pri:" + p, label: `${inboxName} · ${p}`, section: "priority", subKey: p })),
+        ...flatCategories.map(c => ({ key: "cat:" + c, label: c, section: "flat", subKey: c, indent: (data.categoryIndents || {})[c] || 0, color: getCatColor(c, flatCategories)?.text })),
+      ],
+      pick: (o) => { setQuickPick(null); setModal({ type: "addTodo", section: o.section, subKey: o.subKey }); },
+    };
+    const isNote = quickPick.kind === "note";
+    const cats = isNote ? noteCategories : libraryCategories;
+    return {
+      title: isNote ? "New note in…" : "New Library page in…",
+      options: cats.map(c => ({ key: c, label: c, category: c, indent: ((isNote ? data.noteIndents : data.libraryIndents) || {})[c] || 0, color: getNoteCatColor(c, cats)?.text })),
+      pick: (o) => {
+        setQuickPick(null);
+        if (data.activeTab !== (isNote ? "notes" : "library")) setActiveTab(isNote ? "notes" : "library");
+        setModal({ type: isNote ? "addNote" : "addLibrary", category: o.category });
+      },
+    };
+  };
+
   // ─── CATEGORY RENAME / REORDER FROM THE MAIN LIST ───
   const renameKeyIn = (obj, o, n) => {
     if (!obj || !(o in obj)) return obj || {};
@@ -4597,6 +4737,14 @@ export default function Planner() {
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >Export</button>
+              {!isMobile && (
+                <button onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" style={{
+                  fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+                }}
+                  onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
+                >?</button>
+              )}
             </div>
           </div>
           {/* Week navigation */}
@@ -4689,7 +4837,8 @@ export default function Planner() {
           ].map(tab => {
             const on = activeTab === tab.key;
             return (
-              <button key={tab.key} data-tab-active={on ? "1" : "0"} onClick={() => setActiveTab(tab.key)} style={{
+              <button key={tab.key} data-tab-active={on ? "1" : "0"} onClick={() => setActiveTab(tab.key)}
+                title={{ todo: "To-Do (1)", notes: "Notes (2)", library: "Library (3)" }[tab.key] || tab.label} style={{
                 fontSize: 16, fontWeight: on ? 600 : 500,
                 padding: isMobile ? "6px 10px" : "6px 18px",
                 background: on ? "#FFFDFA" : "transparent",
@@ -5472,6 +5621,11 @@ export default function Planner() {
           </div>
         </Modal>
       )}
+      {quickPick && (() => {
+        const cfg = quickPickConfig();
+        return <QuickPicker title={cfg.title} options={cfg.options} onPick={cfg.pick} onClose={() => setQuickPick(null)} />;
+      })()}
+      {showKeys && <ShortcutsHelp onClose={() => setShowKeys(false)} />}
       {/* ═══ SEARCH ═══ */}
       {searchOpen && (
         <SearchModal
