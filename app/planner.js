@@ -1093,6 +1093,8 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
   const [generateTask, setGenerateTask] = useState(item?.generateTask || false);
   const [endDate, setEndDate] = useState(item?.endDate || "");
   const saveBtnRef = useRef(null);
+  const eventRootRef = useRef(null);
+  useEnterToSave(eventRootRef, saveBtnRef);
   // Full date for one-time events — lets the user move it to any day/week
   const [eventDateStr, setEventDateStr] = useState(
     item && item.recurrence === "none"
@@ -1105,14 +1107,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
   const autoGenerates = showsAsSession && !excludeFromTasks;
   const isWeekScope = isRecurring && editScope === "week";
   return (
-    <div onKeyDown={e => {
-      // Enter in a text field saves (Shift-Enter / the notes box still make new lines)
-      const t = e.target;
-      if (e.key === "Enter" && !e.shiftKey && t.tagName === "INPUT" && !["checkbox", "radio", "button"].includes(t.type)) {
-        e.preventDefault();
-        saveBtnRef.current && saveBtnRef.current.click();
-      }
-    }} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div ref={eventRootRef} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div style={{ fontSize: 16, fontWeight: 500 }}>{item ? "Edit event" : "New event"}</div>
       {item && isRecurring && (
         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -1126,7 +1121,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
             }}>{scope === "week" ? "This week" : "All weeks"}</button>
           ))}
           {hasOverride && (
-            <button onClick={onRevertOverride} style={{
+            <button data-action="" onClick={onRevertOverride} style={{
               fontSize: 12, padding: "3px 8px", marginLeft: "auto",
               background: "transparent", color: "#999996", borderColor: "#DDD7CC",
             }}
@@ -1250,16 +1245,16 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
         </div>
       )}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
-        {item && onDelete && !isWeekScope && <button onClick={onDelete} style={{ color: "#A32D2D", borderColor: "#F09595", marginRight: "auto" }}>Delete</button>}
+        {item && onDelete && !isWeekScope && <button data-action="" onClick={onDelete} style={{ color: "#A32D2D", borderColor: "#F09595", marginRight: "auto" }}>Delete</button>}
         {item && isRecurring && onSkip && (
-          <button onClick={onSkip} style={{
+          <button data-action="" onClick={onSkip} style={{
             fontSize: 12, padding: "4px 10px", marginRight: item && onDelete && !isWeekScope ? 0 : "auto",
             background: isSkipped ? "#EAF3DE" : "#FAEEDA",
             color: isSkipped ? "#3B6D11" : "#854F0B",
             borderColor: isSkipped ? "#C0DD97" : "#FAC775",
           }}>{isSkipped ? "Unskip this week" : "Skip this week"}</button>
         )}
-        <button onClick={onCancel}>Cancel</button>
+        <button data-action="" onClick={onCancel}>Cancel</button>
         <button onClick={() => {
           if (!text.trim()) return;
           if (isWeekScope) {
@@ -1286,7 +1281,33 @@ const TODO_COLORS = [
   { name: "teal", color: "#1A7A7A", label: "Teal" },
 ];
 
+// Enter saves the window from wherever the focus is — a text box, a day or
+// colour button you just clicked, a checkbox — except in a multi-line box or
+// on the Cancel / Delete / Skip buttons themselves.
+function useEnterToSave(rootRef, saveBtnRef) {
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      const t = e.target;
+      const root = rootRef.current;
+      if (!root || !saveBtnRef.current) return;
+      const inside = root.contains(t) || t === document.body || t === document.documentElement || (t.closest && t.closest('div[style*="position: fixed"]') && t.closest('div[style*="position: fixed"]').contains(root));
+      if (!inside) return;
+      if (t.tagName === "TEXTAREA" || t.isContentEditable) return;
+      if (t.tagName === "BUTTON" && t.dataset.action !== undefined) return;   // Cancel / Delete / Skip keep their own Enter
+      e.preventDefault();
+      e.stopPropagation();
+      saveBtnRef.current.click();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMonday, allowLater }) {
+  const formRootRef = useRef(null);
+  const todoSaveRef = useRef(null);
+  useEnterToSave(formRootRef, todoSaveRef);
   const [text, setText] = useState(item?.text || "");
   const [bold, setBold] = useState(item?.bold || false);
   const [color, setColor] = useState(item?.color || "none");
@@ -1319,10 +1340,10 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
   const buildPayload = () => ({ text, bold, color, plannedDay, plannedWeek, moveTarget: category, completed, later: allowLater ? later : undefined });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div ref={formRootRef} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div style={{ fontSize: 16, fontWeight: 500 }}>{item ? "Edit item" : "New item"}</div>
       <input ref={inputRef} placeholder="What needs doing?" value={text} onChange={e => setText(e.target.value)}
-        onKeyDown={e => { if (e.key === "Enter" && text.trim()) onSave(buildPayload()); }} />
+ />
       {item && (
         <label style={{
           display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer",
@@ -1407,9 +1428,9 @@ function TodoItemForm({ item, onSave, onCancel, onDelete, categories, viewingMon
         </div>
       )}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
-        {item && onDelete && <button onClick={onDelete} style={{ color: "#A32D2D", borderColor: "#F09595", marginRight: "auto" }}>Delete</button>}
-        <button onClick={onCancel}>Cancel</button>
-        <button onClick={() => { if (text.trim()) onSave(buildPayload()); }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
+        {item && onDelete && <button data-action="" onClick={onDelete} style={{ color: "#A32D2D", borderColor: "#F09595", marginRight: "auto" }}>Delete</button>}
+        <button data-action="" onClick={onCancel}>Cancel</button>
+        <button ref={todoSaveRef} onClick={() => { if (text.trim()) onSave(buildPayload()); }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
       </div>
     </div>
   );
@@ -4110,10 +4131,12 @@ export default function Planner() {
   // A to-do can be dragged within a day (reorder), onto another day cell
   // (reschedule), or straight from the to-do list onto a day (plan it).
   const planCellKey = (day, monday) => `${monday}|${day}`;
-  const setPlanTarget = (cell, idx) => {
+  // Remembers where the drag is hovering (and when), so the move can still be
+  // made on release if a browser (Safari) skips the drop event.
+  const setPlanTarget = (cell, idx, day, monday) => {
     const cur = planDropRef.current;
-    if (cur && cur.cell === cell && cur.idx === idx) return;   // avoid re-render churn mid-drag
-    planDropRef.current = { cell, idx };
+    if (cur && cur.cell === cell && cur.idx === idx) { cur.t = Date.now(); return; }   // avoid re-render churn mid-drag
+    planDropRef.current = { cell, idx, day, monday, t: Date.now() };
     setPlanDropCell(cell);
     setPlanDropIdx(idx);
   };
@@ -4141,7 +4164,9 @@ export default function Planner() {
   };
   const handlePlanDragEnd = (e) => {
     e.currentTarget.style.opacity = "1";
-    clearPlanDrag();
+    const drag = planDragRef.current, tgt = planDropRef.current;
+    if (drag && tgt && tgt.day && Date.now() - tgt.t < 350) commitPlanDrop(drag, tgt.day, tgt.monday, tgt.idx);
+    else clearPlanDrag();
   };
   // idx === null means "end of the day's list"
   const handlePlanDragOver = (e, day, monday, idx) => {
@@ -4149,13 +4174,16 @@ export default function Planner() {
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
-    setPlanTarget(planCellKey(day, monday), idx);
+    setPlanTarget(planCellKey(day, monday), idx, day, monday);
   };
   const handlePlanDrop = (e, day, monday, insertIdx) => {
     const drag = currentCalendarDrag();
     if (!drag) return;
     e.preventDefault();
     e.stopPropagation();
+    commitPlanDrop(drag, day, monday, insertIdx);
+  };
+  const commitPlanDrop = (drag, day, monday, insertIdx) => {
     persistUpdate(d => {
       const todos = JSON.parse(JSON.stringify(d.todos));
       const listOf = (section, key) => (section === "priority" ? todos.priority[key] : todos.flat[key]);
@@ -4350,7 +4378,13 @@ export default function Planner() {
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", cat);
     },
-    onDragEnd: endCatDrag,
+    onDragEnd: () => {
+      // If the browser skipped the drop (Safari does when the page redraws under
+      // the pointer), make the move from the last place the drag hovered.
+      const dr = catDragRef.current, tgt = catDropRef.current;
+      if (dr && tgt && tgt.tab === dr.tab && tgt.cat !== dr.cat && Date.now() - tgt.t < 350) reorderCategory(dr.tab, dr.cat, tgt.cat, tgt.before);
+      endCatDrag();
+    },
   });
   // Put on the whole category block: dropping another category above / below it
   const catDropProps = (tab, cat) => ({
@@ -4364,9 +4398,9 @@ export default function Planner() {
       const before = e.clientY < r.top + Math.min(r.height / 2, 60);
       const cur = catDropRef.current;
       if (!cur || cur.tab !== tab || cur.cat !== cat || cur.before !== before) {
-        catDropRef.current = { tab, cat, before };
+        catDropRef.current = { tab, cat, before, t: Date.now() };
         setCatDrop({ tab, cat, before });
-      }
+      } else cur.t = Date.now();
     },
     onDrop: e => {
       const dr = catDragRef.current, tgt = catDropRef.current;
