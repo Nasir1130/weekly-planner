@@ -1074,6 +1074,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
   const [excludeFromTasks, setExcludeFromTasks] = useState(item?.excludeFromTasks || false);
   const [generateTask, setGenerateTask] = useState(item?.generateTask || false);
   const [endDate, setEndDate] = useState(item?.endDate || "");
+  const saveBtnRef = useRef(null);
   // Full date for one-time events — lets the user move it to any day/week
   const [eventDateStr, setEventDateStr] = useState(
     item && item.recurrence === "none"
@@ -1086,7 +1087,14 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
   const autoGenerates = showsAsSession && !excludeFromTasks;
   const isWeekScope = isRecurring && editScope === "week";
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div onKeyDown={e => {
+      // Enter in a text field saves (Shift-Enter / the notes box still make new lines)
+      const t = e.target;
+      if (e.key === "Enter" && !e.shiftKey && t.tagName === "INPUT" && !["checkbox", "radio", "button"].includes(t.type)) {
+        e.preventDefault();
+        saveBtnRef.current && saveBtnRef.current.click();
+      }
+    }} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div style={{ fontSize: 16, fontWeight: 500 }}>{item ? "Edit event" : "New event"}</div>
       {item && isRecurring && (
         <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -1244,7 +1252,7 @@ function ScheduleItemForm({ item, dayKey, viewingMonday, onSave, onSaveOverride,
             if (recurrence === "none" && eventDateStr) payload.newDate = eventDateStr;
             onSave(payload);
           }
-        }} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
+        }} ref={saveBtnRef} style={{ background: "#E6F1FB", color: "#185FA5", borderColor: "#85B7EB" }}>Save</button>
       </div>
     </div>
   );
@@ -2381,17 +2389,20 @@ const SHORTCUTS = [
   ["T", "New to-do — pick a category"],
   ["N", "New note — pick a category"],
   ["P", "New Library page — pick a category"],
+  ["C", "New calendar event — pick a day (today is preselected)"],
+  ["X", "Collapse / expand every category in this tab"],
   ["⌘K or /", "Search"],
   ["?", "Show this list"],
 ];
 
 // Small "which category?" chooser: type to filter, ↑↓ + Enter, or press 1–9
-function QuickPicker({ title, options, onPick, onClose }) {
+function QuickPicker({ title, options, onPick, onClose, initialSel = 0 }) {
   const [q, setQ] = useState("");
-  const [sel, setSel] = useState(0);
+  const [sel, setSel] = useState(initialSel);
   const backdropRef = useRef(null);
   const list = options.filter(o => o.label.toLowerCase().includes(q.trim().toLowerCase()));
-  useEffect(() => { setSel(0); }, [q]);
+  const firstRender = useRef(true);
+  useEffect(() => { if (firstRender.current) { firstRender.current = false; return; } setSel(0); }, [q]);
   const onKeyDown = (e) => {
     if (e.key === "Escape") { e.preventDefault(); onClose(); }
     else if (e.key === "ArrowDown") { e.preventDefault(); setSel(i => Math.min(i + 1, list.length - 1)); }
@@ -2419,7 +2430,8 @@ function QuickPicker({ title, options, onPick, onClose }) {
               }}>
               <span style={{ width: 16, fontSize: 12, color: "#999996", textAlign: "right", flexShrink: 0 }}>{!q && i < 9 ? i + 1 : ""}</span>
               {o.color && <span style={{ width: 8, height: 8, borderRadius: 4, background: o.color, flexShrink: 0 }} />}
-              <span style={{ fontSize: 15, color: "#2B2B2B" }}>{o.label}</span>
+              <span style={{ fontSize: 15, color: "#2B2B2B", fontWeight: o.strong ? 600 : 400 }}>{o.label}</span>
+              {o.note && <span style={{ fontSize: 12, color: "#999996", marginLeft: "auto" }}>{o.note}</span>}
             </div>
           ))}
         </div>
@@ -4186,13 +4198,48 @@ export default function Planner() {
       "t": () => setQuickPick({ kind: "todo" }),
       "n": () => setQuickPick({ kind: "note" }),
       "p": () => setQuickPick({ kind: "library" }),
+      "c": () => setQuickPick({ kind: "event" }),
+      "x": () => toggleAllCategories(),
       "?": () => setShowKeys(true),
     };
     const act = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (act) { e.preventDefault(); act(); }
   };
+  // X: fold every category in the current tab — or, if they're all folded, open them all
+  const toggleAllCategories = () => {
+    const tab = data.activeTab || "todo";
+    if (tab === "todo") {
+      const keys = ["weeklyTasks", "anytime", ...flatCategories];
+      const anyOpen = keys.some(k => !data.collapsed[k]);
+      const next = { ...data.collapsed };
+      keys.forEach(k => { next[k] = anyOpen; });
+      persist({ ...data, collapsed: next });
+    } else if (tab === "notes" || tab === "library") {
+      const field = tab === "notes" ? "noteCollapsed" : "libraryCollapsed";
+      const cats = tab === "notes" ? noteCategories : libraryCategories;
+      const cur = data[field] || {};
+      const anyOpen = cats.some(c => !cur[c]);
+      const next = { ...cur };
+      cats.forEach(c => { next[c] = anyOpen; });
+      persist({ ...data, [field]: next });
+    }
+  };
   const quickPickConfig = () => {
     if (!quickPick) return null;
+    if (quickPick.kind === "event") {
+      const view = data.calendarView || "week";
+      const todayIdx = weekDates.findIndex(d => isToday(d));
+      const focusIdx = isMobile ? mobileDayIndex : (view === "day" ? desktopDayIndex : (todayIdx !== -1 ? todayIdx : 0));
+      return {
+        title: "New event on…",
+        initialSel: focusIdx,
+        options: DAYS.map((day, i) => ({
+          key: day, label: `${day} ${formatDate(weekDates[i])}`, day,
+          strong: isToday(weekDates[i]), note: isToday(weekDates[i]) ? "today" : undefined,
+        })),
+        pick: (o) => { setQuickPick(null); setModal({ type: "addSchedule", day: o.day }); },
+      };
+    }
     if (quickPick.kind === "todo") return {
       title: "New to-do in…",
       options: [
@@ -5623,7 +5670,7 @@ export default function Planner() {
       )}
       {quickPick && (() => {
         const cfg = quickPickConfig();
-        return <QuickPicker title={cfg.title} options={cfg.options} onPick={cfg.pick} onClose={() => setQuickPick(null)} />;
+        return <QuickPicker title={cfg.title} options={cfg.options} initialSel={cfg.initialSel || 0} onPick={cfg.pick} onClose={() => setQuickPick(null)} />;
       })()}
       {showKeys && <ShortcutsHelp onClose={() => setShowKeys(false)} />}
       {/* ═══ SEARCH ═══ */}
