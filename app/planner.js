@@ -340,19 +340,37 @@ function getHiddenSet(categories, indents, hiddenNested) {
   return hidden;
 }
 
+// Small toggle on a parent heading: show / hide its subcategories
 function NestedToggle({ hidden, count, onClick }) {
   return (
-    <button onClick={e => { e.stopPropagation(); onClick(); }} style={{
-      fontSize: 12, padding: "1px 7px", marginLeft: 6,
-      background: "transparent", color: "#999996", borderColor: "#DDD7CC",
-      borderRadius: 10, cursor: "pointer", whiteSpace: "nowrap",
+    <button onClick={e => { e.stopPropagation(); onClick(); }} data-nested-toggle style={{
+      fontSize: 12, lineHeight: 1, padding: "3px 6px", marginLeft: 6,
+      background: "transparent", color: "#A8A29A", border: "none",
+      borderRadius: 6, cursor: "pointer", whiteSpace: "nowrap",
     }}
-      onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
-      onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
-      title={hidden ? "Show nested categories" : "Hide nested categories"}
-    >{hidden ? `▸ ${count} nested` : "Hide nested"}</button>
+      onMouseEnter={e => { e.currentTarget.style.background = "#E6E0D6"; e.currentTarget.style.color = "#666663"; }}
+      onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#A8A29A"; }}
+      title={hidden ? `Show ${count} subcategor${count === 1 ? "y" : "ies"}` : "Hide subcategories"}
+    >{hidden ? `⊕ ${count}` : "⊖"}</button>
   );
 }
+
+// Top-level headings sit on a soft band; subcategories hang off a thin guide line
+const HEAD_BAND = "#F1EDE6";
+const GUIDE = "#E3DDD2";
+const headLook = (indent) => (indent > 0
+  ? { padding: "5px 0", borderBottom: "0.5px solid " + GUIDE }
+  : { padding: "6px 10px", background: HEAD_BAND, borderRadius: 7, borderBottom: "none" });
+// The block around a category: nested ones get the guide line on the left
+const catBlockLook = (indent, hasOpenChildren, gap) => (indent > 0
+  ? { marginLeft: indent * 24 - 14, paddingLeft: 12, borderLeft: "2px solid " + GUIDE, paddingBottom: gap, marginBottom: 0, position: "relative" }
+  : { marginLeft: 0, marginBottom: hasOpenChildren ? 4 : gap, position: "relative" });
+// Rename pencils show only when you point at a heading (always faintly on touch screens)
+const HEAD_CSS = `
+.rename-btn { opacity: 0; transition: opacity 0.15s; }
+[data-cat-head]:hover .rename-btn, .rename-btn:focus { opacity: 1; }
+@media (hover: none) { .rename-btn { opacity: 0.6; } }
+`;
 
 const defaultData = () => ({
   schedule: DAYS.reduce((acc, day) => ({ ...acc, [day]: [] }), {}),
@@ -508,7 +526,7 @@ function InlineName({ value, onRename, style }) {
   return (
     <>
       <span style={style} data-cat-name={value}>{value}</span>
-      <button onClick={e => { e.stopPropagation(); setEditing(true); }} onMouseDown={stop} title="Rename" aria-label={`Rename ${value}`}
+      <button className="rename-btn" onClick={e => { e.stopPropagation(); setEditing(true); }} onMouseDown={stop} title="Rename" aria-label={`Rename ${value}`}
         style={{ fontSize: 12, lineHeight: 1, padding: "1px 4px", marginLeft: 3, border: "none", background: "transparent", color: "#c9c7c0", cursor: "pointer" }}
         onMouseEnter={e => { e.currentTarget.style.color = "#666663"; }}
         onMouseLeave={e => { e.currentTarget.style.color = "#c9c7c0"; }}>✎</button>
@@ -4873,6 +4891,7 @@ export default function Planner() {
         )}
       </div>
 
+      <style>{HEAD_CSS}</style>
       {/* ═══ TAB SWITCHER + that tab's tools ═══ */}
       <div data-tabrow style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px 16px", flexWrap: "wrap", marginBottom: 18 }}>
         <div style={{ display: "flex", gap: 4, background: "#F1EDE6", padding: 3, borderRadius: 10 }}>
@@ -5008,7 +5027,7 @@ export default function Planner() {
             const checkedCount = allWeeklyTasks.filter(t => weekChecks[t.id]).length;
             return (
               <div style={{ marginBottom: 12 }}>
-                <div onClick={() => toggleCollapse("weeklyTasks")} style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", padding: "6px 0", borderBottom: "0.5px solid #DDD7CC" }}>
+                <div onClick={() => toggleCollapse("weeklyTasks")} data-cat-head style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", ...headLook(0) }}>
                   <CollapseArrow collapsed={data.collapsed.weeklyTasks} />
                   <span style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B" }}>Weekly tasks</span>
                   <button onClick={e => { e.stopPropagation(); setModal({ type: "addWeeklyTask" }); }} style={{ fontSize: 14, lineHeight: 1, padding: "0 4px", border: "none", marginLeft: 6, background: "transparent", color: "#999996", cursor: "pointer" }}>+</button>
@@ -5043,7 +5062,7 @@ export default function Planner() {
 
           {/* Inbox (was "Anytime — by priority") */}
           <div style={{ marginBottom: 12 }}>
-            <div onClick={() => toggleCollapse("anytime")} data-inbox-header style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", padding: "6px 0", borderBottom: "0.5px solid #DDD7CC" }}>
+            <div onClick={() => toggleCollapse("anytime")} data-inbox-header data-cat-head style={{ display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none", ...headLook(0) }}>
               <CollapseArrow collapsed={data.collapsed.anytime} />
               <InlineName value={inboxName} onRename={renameInbox} style={{ fontSize: 16, fontWeight: 600, color: "#2B2B2B" }} />
               {data.collapsed.anytime && (
@@ -5149,17 +5168,18 @@ export default function Planner() {
                 </div>
               );
               return (
-              <div key={cat} data-todo-cat={cat} {...catDropProps("todo", cat)} style={{ marginBottom: 12, marginLeft: indent * 24, position: "relative" }}>
+              <div key={cat} data-todo-cat={cat} {...catDropProps("todo", cat)} style={catBlockLook(indent, children.length > 0 && !nestedHidden, 12)}>
                 {catDropLine("todo", cat)}
                 <div onClick={() => toggleCollapse(cat)} {...catDragProps("todo", cat)}
                   onDragOver={e => { if (data.collapsed[cat]) handleDragOver(e, "flat", cat, mainEnd, "main"); }}
                   onDrop={e => { if (data.collapsed[cat]) handleDrop(e, "flat", cat, mainEnd, "main"); }}
                   title="Click to open or close · drag to move the category"
+                  data-cat-head
                   style={{
                     display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
-                    padding: "6px 0", borderBottom: "0.5px solid #DDD7CC",
-                    background: data.collapsed[cat] && isDropInSection("flat", cat) ? "#F4F9FE" : "transparent",
                     borderRadius: 4,
+                    ...headLook(indent),
+                    ...(data.collapsed[cat] && isDropInSection("flat", cat) ? { background: "#F4F9FE" } : {}),
                   }}>
                   <CollapseArrow collapsed={data.collapsed[cat]} />
                   <InlineName value={cat} onRename={n => renameTodoCategory(cat, n)} style={{ fontSize: 16, fontWeight: indent > 0 ? 500 : 600, color: indent > 0 ? "#666663" : "#2B2B2B" }} />
@@ -5272,13 +5292,14 @@ export default function Planner() {
             const children = getChildCategories(noteCategories, data.noteIndents, catIdx);
             const nestedHidden = (data.noteHiddenNested || {})[cat];
             return (
-              <div key={cat} {...catDropProps("note", cat)} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24, position: "relative" }}>
+              <div key={cat} {...catDropProps("note", cat)} style={catBlockLook(indent, children.length > 0 && !nestedHidden, indent > 0 ? 12 : 16)}>
                 {catDropLine("note", cat)}
                 <div onClick={() => toggleNoteCollapse(cat)} data-cat-header={cat} {...catDragProps("note", cat)} {...categoryDropProps("note", cat, viewingMonday)}
                   title="Click to open or close · drag to move the category"
+                  data-cat-head
                   style={{
                   display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
-                  padding: "6px 0", borderBottom: "0.5px solid #DDD7CC",
+                  ...headLook(indent),
                   ...headerDropStyle(cat),
                 }}>
                   <CollapseArrow collapsed={isCollapsed} />
@@ -5330,13 +5351,14 @@ export default function Planner() {
             const children = getChildCategories(libraryCategories, data.libraryIndents, catIdx);
             const nestedHidden = (data.libraryHiddenNested || {})[cat];
             return (
-              <div key={cat} {...catDropProps("library", cat)} style={{ marginBottom: indent > 0 ? 12 : 16, marginLeft: indent * 24, position: "relative" }}>
+              <div key={cat} {...catDropProps("library", cat)} style={catBlockLook(indent, children.length > 0 && !nestedHidden, indent > 0 ? 12 : 16)}>
                 {catDropLine("library", cat)}
                 <div onClick={() => toggleLibraryCollapse(cat)} data-cat-header={cat} {...catDragProps("library", cat)} {...categoryDropProps("library", cat, null)}
                   title="Click to open or close · drag to move the category"
+                  data-cat-head
                   style={{
                   display: "flex", alignItems: "center", cursor: "pointer", userSelect: "none",
-                  padding: "6px 0", borderBottom: "0.5px solid #DDD7CC",
+                  ...headLook(indent),
                   ...headerDropStyle(cat),
                 }}>
                   <CollapseArrow collapsed={isCollapsed} />
