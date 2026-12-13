@@ -2430,6 +2430,7 @@ const SHORTCUTS = [
   ["P", "New Library page — pick a category"],
   ["C", "New calendar event — pick a day (today is preselected)"],
   ["X", "Collapse / expand every category in this tab"],
+  ["H", "Hide / show the calendar"],
   ["⌘K or /", "Search"],
   ["?", "Show this list"],
 ];
@@ -4099,6 +4100,42 @@ export default function Planner() {
     persist({ ...data, todos: safeTodos, completed: [...data.completed, completedItem] });
   };
 
+  // ─── OVERDUE ───
+  // An open to-do planned for a day before today. Oldest first.
+  const todayDateStr = dayToDateStr(getMondayStr(0), DAYS[(new Date().getDay() + 6) % 7]);
+  const getOverdue = () => {
+    const out = [];
+    [...PRIORITIES, ...flatCategories].forEach(key => {
+      const isPriority = PRIORITIES.includes(key);
+      const list = isPriority ? (data.todos.priority[key] || []) : (data.todos.flat[key] || []);
+      list.forEach(item => {
+        if (!item.plannedDay || !item.plannedWeek) return;
+        const due = dayToDateStr(item.plannedWeek, item.plannedDay);
+        if (due < todayDateStr) out.push({ ...item, _section: isPriority ? "priority" : "flat", _subKey: key, _due: due });
+      });
+    });
+    return out.sort((a, b) => a._due < b._due ? -1 : a._due > b._due ? 1 : 0);
+  };
+  const moveToToday = (section, subKey, itemId) => {
+    persistUpdate(d => {
+      const todos = { ...d.todos, [section]: { ...d.todos[section] } };
+      todos[section][subKey] = (todos[section][subKey] || []).map(it => {
+        if (it.id !== itemId) return it;
+        const n = { ...it, plannedDay: DAYS[(new Date().getDay() + 6) % 7], plannedWeek: getMondayStr(0) };
+        delete n.plannedOrder;
+        return n;
+      });
+      return { ...d, todos };
+    });
+  };
+  const overdueLabel = (due) => {
+    const [y, m, dd] = due.split("-").map(Number);
+    const [ty, tm, td] = todayDateStr.split("-").map(Number);
+    const days = Math.round((new Date(ty, tm - 1, td) - new Date(y, m - 1, dd)) / 86400000);
+    const dow = DAYS[(new Date(y, m - 1, dd).getDay() + 6) % 7];
+    return `${dow} ${m}/${dd} · ${days === 1 ? "yesterday" : days + " days ago"}`;
+  };
+
   // ─── DRAG & DROP (planned to-dos in calendar day) ───
   // Planned items for a day come from several different category arrays, so
   // ordering is stored per-item as `plannedOrder` and rewritten across all
@@ -4246,6 +4283,7 @@ export default function Planner() {
       "p": () => setQuickPick({ kind: "library" }),
       "c": () => setQuickPick({ kind: "event" }),
       "x": () => toggleAllCategories(),
+      "h": () => persist({ ...data, hideCalendar: !data.hideCalendar }),
       "?": () => setShowKeys(true),
     };
     const act = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
@@ -4974,6 +5012,18 @@ export default function Planner() {
                 }}>Done this week ({weekCompleted.length})</button>
               );
             })()}
+            {(() => {
+              const n = getOverdue().length;
+              const on = data.showOverdue;
+              return (
+                <button data-overdue-toggle onClick={() => persist({ ...data, showOverdue: !on })} style={{
+                  fontSize: 12, padding: "3px 8px",
+                  background: on ? "#FCEBEB" : "transparent",
+                  color: on || n > 0 ? "#A32D2D" : "#999996",
+                  borderColor: on ? "#F09595" : undefined,
+                }}>Overdue ({n})</button>
+              );
+            })()}
             <button onClick={() => persist({ ...data, showAllCompleted: !data.showAllCompleted })} style={{
               fontSize: 12, padding: "3px 8px",
               background: data.showAllCompleted ? "#EAF3DE" : "transparent",
@@ -5272,6 +5322,28 @@ export default function Planner() {
               </div>
             );
             });
+          })()}
+
+          {/* Overdue */}
+          {data.showOverdue && (() => {
+            const items = getOverdue();
+            return (
+              <div data-overdue-section style={{ marginTop: 16, padding: "12px", background: "#FFFDFA", borderRadius: "8px", borderLeft: "3px solid #F09595" }}>
+                <div style={{ fontSize: 13, fontWeight: 500, color: "#A32D2D", marginBottom: 8 }}>Overdue</div>
+                {items.length === 0 && <div style={{ fontSize: 12, color: "#999996", fontStyle: "italic" }}>nothing overdue</div>}
+                {items.map(item => (
+                  <div key={item.id} data-overdue-id={item.id} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "3px 0 3px 4px" }}>
+                    <input type="checkbox" checked={false} onChange={() => checkTodoItem(item._section, item._subKey, item.id)} style={{ marginTop: 5, cursor: "pointer" }} />
+                    <span onClick={() => setModal({ type: "editTodo", section: item._section, subKey: item._subKey, item: { ...item, _moveTarget: "" } })}
+                      style={{ fontSize: 15, color: item.color ? TODO_COLORS.find(c => c.name === item.color)?.color || "#2B2B2B" : "#2B2B2B", fontWeight: item.bold ? 700 : 400, lineHeight: 1.5, cursor: "pointer" }}>{item.text}</span>
+                    <span style={{ fontSize: 12, color: "#999996", whiteSpace: "nowrap", marginTop: 3 }}>{item._section === "priority" ? inboxName : item._subKey}</span>
+                    <span style={{ fontSize: 12, color: "#A32D2D", marginLeft: "auto", whiteSpace: "nowrap", marginTop: 3 }}>{overdueLabel(item._due)}</span>
+                    <button data-move-today onClick={() => moveToToday(item._section, item._subKey, item.id)} title="Plan it for today instead"
+                      style={{ fontSize: 11, padding: "1px 6px", background: "transparent", color: "#666663", borderColor: "#DDD7CC", whiteSpace: "nowrap" }}>→ Today</button>
+                  </div>
+                ))}
+              </div>
+            );
           })()}
 
           {/* Completed this week */}
