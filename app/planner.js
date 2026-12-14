@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
-import { useEditor, EditorContent, Extension } from "@tiptap/react";
+import { useEditor, EditorContent, Extension, Mark } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
@@ -367,6 +367,9 @@ const catBlockLook = (indent, hasOpenChildren, gap) => (indent > 0
   : { marginLeft: 0, marginBottom: hasOpenChildren ? 4 : gap, position: "relative" });
 // Rename pencils show only when you point at a heading (always faintly on touch screens)
 const HEAD_CSS = `
+[data-entry-id] > .page-indent { opacity: 0; transition: opacity 0.12s; }
+[data-entry-id]:hover > .page-indent { opacity: 1; }
+@media (hover: none) { [data-entry-id] > .page-indent { opacity: 1; } }
 .rename-btn { opacity: 0; transition: opacity 0.15s; }
 [data-cat-head]:hover .rename-btn, .rename-btn:focus { opacity: 1; }
 @media (hover: none) { .rename-btn { opacity: 0.6; } }
@@ -697,7 +700,7 @@ const prefsOf = (entry) => ({ linkOn: entry?.linkOn || [], linkOff: entry?.linkO
 
 const entryLabel = (entry) => (entry?.title || (entry?.text || "").split("\n")[0]
   .replace(/^#{1,3}\s+|^\s*(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
-  .replace(/\*\*|__|\[\[|\]\]/g, "").slice(0, 40) || "Untitled");
+  .replace(/\*\*|__|\[\[|\]\]/g, "").replace(new RegExp(SIZE_RE_SRC, "g"), "$2").slice(0, 40) || "Untitled");
 
 // Under the editor: the page's outgoing links, and the pages that link here
 function LinkStrip({ text, exists, backlinks, onFollow, onUnlink, onOpenRef, autoLinks, onFollowAuto, onUnlinkAuto }) {
@@ -783,6 +786,22 @@ function FormattedText({ children, onLink, linkExists, autoLinks, onAutoLink }) 
   // Split by formatting markers: **bold** and __underline__
   // Process line by line to preserve whitespace/newlines
   const formatLine = (line, lineIdx) => {
+    // sized words first: {+big+} etc. (may hold bold/underline inside)
+    const sizeRe = new RegExp(SIZE_RE_SRC, "g");
+    if (sizeRe.test(line)) {
+      sizeRe.lastIndex = 0;
+      const out = []; let last = 0, sm, k = 0;
+      while ((sm = sizeRe.exec(line)) !== null) {
+        if (sm.index > last) out.push(<span key={`${lineIdx}-s${k++}`}>{formatPlain(line.slice(last, sm.index), `${lineIdx}-p${k}`)}</span>);
+        out.push(<span key={`${lineIdx}-s${k++}`} data-size={SIZE_LEVEL[sm[1]]} style={{ fontSize: SIZE_EM[String(SIZE_LEVEL[sm[1]])] }}>{formatPlain(sm[2], `${lineIdx}-z${k}`)}</span>);
+        last = sizeRe.lastIndex;
+      }
+      if (last < line.length) out.push(<span key={`${lineIdx}-s${k++}`}>{formatPlain(line.slice(last), `${lineIdx}-e${k}`)}</span>);
+      return out;
+    }
+    return formatPlain(line, lineIdx);
+  };
+  const formatPlain = (line, lineIdx) => {
     // Regex to match **bold** and __underline__ patterns
     const regex = /(\*\*(.+?)\*\*|__(.+?)__)/g;
     const parts = [];
@@ -1483,15 +1502,25 @@ const LIST_LINE_RE = /^( *)(?:([-*•])\s+(?:\[([ xX])\]\s+)?|(\d+)[.)]\s+)(.*)$
 const HEADING_RE = /^(#{1,3})\s+(.*)$/;
 const RULE_RE = /^\s*(?:-{3,}|_{3,}|\*{3,})\s*$/;   // a line of just --- is a horizontal line
 
+// Word sizes:  {-small-}   {+bigger+}   {++biggest++}
+const SIZE_OPEN = { "-1": "{-", "1": "{+", "2": "{++" };
+const SIZE_CLOSE = { "-1": "-}", "1": "+}", "2": "++}" };
+const SIZE_EM = { "-1": "0.85em", "1": "1.3em", "2": "1.7em" };
+const SIZE_LEVEL = { "-": -1, "+": 1, "++": 2 };
+const SIZE_RE_SRC = "\\{(\\+\\+|\\+|-)(.+?)\\1\\}";
+const stripSizes = (str) => (str || "").replace(new RegExp(SIZE_RE_SRC, "g"), "$2");
+
 function inlineToNodes(str, marks = []) {
   const out = [];
-  const re = /\*\*(.+?)\*\*|__(.+?)__/g;
+  const re = new RegExp("\\*\\*(.+?)\\*\\*|__(.+?)__|" + SIZE_RE_SRC.replace("\\1", "\\3"), "g");
   let last = 0, m;
-  const pushText = (t) => { if (t) out.push(marks.length ? { type: "text", text: t, marks: marks.map(x => ({ type: x })) } : { type: "text", text: t }); };
+  const has = (t) => marks.some(x => (x.type || x) === t);
+  const pushText = (t) => { if (t) out.push(marks.length ? { type: "text", text: t, marks: marks.map(x => (typeof x === "string" ? { type: x } : x)) } : { type: "text", text: t }); };
   while ((m = re.exec(str)) !== null) {
     pushText(str.slice(last, m.index));
-    if (m[1] !== undefined) out.push(...inlineToNodes(m[1], marks.includes("bold") ? marks : [...marks, "bold"]));
-    else out.push(...inlineToNodes(m[2], marks.includes("underline") ? marks : [...marks, "underline"]));
+    if (m[1] !== undefined) out.push(...inlineToNodes(m[1], has("bold") ? marks : [...marks, "bold"]));
+    else if (m[2] !== undefined) out.push(...inlineToNodes(m[2], has("underline") ? marks : [...marks, "underline"]));
+    else out.push(...inlineToNodes(m[4], [...marks.filter(x => (x.type || x) !== "wordSize"), { type: "wordSize", attrs: { level: SIZE_LEVEL[m[3]] } }]));
     last = re.lastIndex;
   }
   pushText(str.slice(last));
@@ -1578,18 +1607,23 @@ function textToDoc(text) {
 function inlineToText(nodes) {
   let out = "";
   let open = [];  // stack of open marks, outermost first
-  const MARK = { bold: "**", underline: "__" };
+  // keys: "bold", "underline", "size:<level>"
+  const OPEN = (k) => k === "bold" ? "**" : k === "underline" ? "__" : SIZE_OPEN[k.slice(5)];
+  const CLOSE = (k) => k === "bold" ? "**" : k === "underline" ? "__" : SIZE_CLOSE[k.slice(5)];
+  const keyOf = (m) => m.type === "bold" || m.type === "underline" ? m.type
+    : m.type === "wordSize" && SIZE_OPEN[String(m.attrs?.level)] ? "size:" + m.attrs.level : null;
   (nodes || []).forEach(n => {
-    if (n.type === "hardBreak") { while (open.length) out += MARK[open.pop()]; out += "\n"; return; }
+    if (n.type === "hardBreak") { while (open.length) out += CLOSE(open.pop()); out += "\n"; return; }
     if (n.type !== "text") return;
-    const want = (n.marks || []).map(m => m.type).filter(t => MARK[t]);
+    // size goes outermost so {+**big bold**+} round-trips
+    const want = (n.marks || []).map(keyOf).filter(Boolean).sort((a, b) => (b.startsWith("size") ? 1 : 0) - (a.startsWith("size") ? 1 : 0));
     let keep = 0;
     while (keep < open.length && want.includes(open[keep])) keep++;
-    while (open.length > keep) out += MARK[open.pop()];
-    want.forEach(t => { if (!open.includes(t)) { out += MARK[t]; open.push(t); } });
+    while (open.length > keep) out += CLOSE(open.pop());
+    want.forEach(t => { if (!open.includes(t)) { out += OPEN(t); open.push(t); } });
     out += n.text;
   });
-  while (open.length) out += MARK[open.pop()];
+  while (open.length) out += CLOSE(open.pop());
   return out;
 }
 
@@ -1628,11 +1662,11 @@ function docToText(doc) {
 
 // ─── RICH EDITOR ─────────────────────────────────────────────────
 const RICH_CSS = `
-.rt-editor { outline: none; font-size: 15px; line-height: 1.6; color: #2B2B2B; min-height: 100%; white-space: pre-wrap; overflow-wrap: break-word; }
+.rt-editor { outline: none; font-size: var(--rt-size, 15px); line-height: 1.6; color: #2B2B2B; min-height: 100%; white-space: pre-wrap; overflow-wrap: break-word; }
 .rt-editor p { margin: 0; }
-.rt-editor h1 { font-size: 22px; font-weight: 650; line-height: 1.3; margin: 12px 0 4px; }
-.rt-editor h2 { font-size: 18px; font-weight: 650; line-height: 1.35; margin: 10px 0 2px; }
-.rt-editor h3 { font-size: 16px; font-weight: 650; line-height: 1.4; margin: 8px 0 2px; }
+.rt-editor h1 { font-size: 1.47em; font-weight: 650; line-height: 1.3; margin: 12px 0 4px; }
+.rt-editor h2 { font-size: 1.2em; font-weight: 650; line-height: 1.35; margin: 10px 0 2px; }
+.rt-editor h3 { font-size: 1.07em; font-weight: 650; line-height: 1.4; margin: 8px 0 2px; }
 .rt-editor hr { border: none; border-top: 1px solid #c9c7c0; margin: 12px 0; cursor: pointer; }
 .rt-editor hr.ProseMirror-selectednode { border-top-color: #378ADD; }
 .rt-editor > :first-child { margin-top: 0; }
@@ -1799,8 +1833,36 @@ function focusEditorNow(ed, where) {
 }
 
 // Plain-text value in, plain-text value out. `apiRef` gets toolbar actions.
+// Bigger / smaller words. ⌘⇧. and ⌘⇧, step the selection up and down.
+const WordSize = Mark.create({
+  name: "wordSize",
+  addAttributes() {
+    return { level: { default: 1, parseHTML: el => Number(el.getAttribute("data-size")) || 1 } };
+  },
+  parseHTML() { return [{ tag: "span[data-size]" }]; },
+  renderHTML({ HTMLAttributes }) {
+    const lv = String(HTMLAttributes.level);
+    return ["span", { "data-size": lv, style: `font-size:${SIZE_EM[lv] || "1em"}` }, 0];
+  },
+  addKeyboardShortcuts() {
+    return {
+      "Mod-Shift-.": () => stepWordSize(this.editor, 1),
+      "Mod-Shift-,": () => stepWordSize(this.editor, -1),
+    };
+  },
+});
+function stepWordSize(editor, delta) {
+  if (!editor || editor.isDestroyed || editor.state.selection.empty) return false;
+  const cur = Number(editor.getAttributes("wordSize").level) || 0;
+  const next = Math.max(-1, Math.min(2, cur + delta));
+  const c = editor.chain().focus();
+  (next === 0 ? c.unsetMark("wordSize") : c.setMark("wordSize", { level: next })).run();
+  return true;
+}
+
 function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, linkExists, onLinkClick, linkVersion, className, style,
   autoLinks, onAutoLinkClick, onCreateLink, onUnlinkAuto }) {
+  const editorSize = useEditorSize();
   const optsRef = useRef({});
   optsRef.current = { linkExists, onLinkClick, onChange, onBlur, autoLinks, onAutoLinkClick, onCreateLink, onUnlinkAuto };
   const autoKey = (autoLinks || []).map(l => `${l.id}:${l.term}:${l.exists ? 1 : 0}`).join("|");
@@ -1813,6 +1875,7 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
     }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    WordSize,
     Placeholder.configure({ placeholder: placeholder || "Write your thoughts..." }),
     wikiLinkExtension(() => optsRef.current),
   ]);
@@ -1869,6 +1932,8 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
       bullets: run(c => c.toggleBulletList()),
       numbers: run(c => c.toggleOrderedList()),
       tasks: run(c => c.toggleTaskList()),
+      hasSelection: () => !!editor && !editor.isDestroyed && !editor.state.selection.empty,
+      wordSize: (delta) => stepWordSize(editor, delta),
       link: () => { if (!editor || editor.isDestroyed) return false; editor.view.focus(); return handleLinkKey(editor.view, optsRef.current); },
       focus: (where) => focusEditorNow(editor, where || "end"),
       selectedText: () => {
@@ -1886,13 +1951,34 @@ function RichEditor({ value, onChange, onBlur, placeholder, autoFocus, apiRef, l
         if (editor && e.target === e.currentTarget) { e.preventDefault(); focusEditorNow(editor, "end"); }
       }}>
       <style>{RICH_CSS}</style>
-      <EditorContent editor={editor} style={{ minHeight: "100%" }} />
+      <EditorContent editor={editor} style={{ minHeight: "100%", "--rt-size": editorSize + "px" }} />
     </div>
   );
 }
 
 // Formatting buttons shared by the note window and the floating panels
+// Editor text size — a reading preference for this device, shared by every
+// note window and panel (A− / A+ in the toolbar).
+const EDITOR_SIZES = [13, 15, 17, 19, 22, 26];
+const editorSizeListeners = new Set();
+function readEditorSize() {
+  try { const v = Number(localStorage.getItem("planner.editorSize")); if (EDITOR_SIZES.includes(v)) return v; } catch (e) { /* ignore */ }
+  return 15;
+}
+function stepEditorSize(delta) {
+  const cur = readEditorSize();
+  const i = Math.max(0, Math.min(EDITOR_SIZES.length - 1, EDITOR_SIZES.indexOf(cur) + delta));
+  try { localStorage.setItem("planner.editorSize", String(EDITOR_SIZES[i])); } catch (e) { /* ignore */ }
+  editorSizeListeners.forEach(f => f(EDITOR_SIZES[i]));
+}
+function useEditorSize() {
+  const [size, setSize] = useState(readEditorSize);
+  useEffect(() => { editorSizeListeners.add(setSize); return () => editorSizeListeners.delete(setSize); }, []);
+  return size;
+}
+
 function RichToolbar({ apiRef, compact, showLink }) {
+  const size = useEditorSize();
   const base = compact
     ? { fontSize: 13, lineHeight: 1, padding: "3px 6px", border: "1px solid transparent", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit" }
     : { fontSize: 13, padding: "2px 8px", border: "1px solid #DDD7CC", background: "transparent", color: "#666663", cursor: "pointer", borderRadius: 4, fontFamily: "inherit", lineHeight: 1.3 };
@@ -1912,6 +1998,16 @@ function RichToolbar({ apiRef, compact, showLink }) {
       {btn("☐", "tasks", "Checklist — or type “[ ] ”")}
       {btn("—", "rule", "Horizontal line — or type “---”")}
       {showLink && btn("Link", "link", "Link the selected words, or unlink the word under the cursor (⌘K)", { fontSize: 12 })}
+      <span style={{ display: "inline-flex", marginLeft: compact ? 2 : 6, gap: compact ? 0 : 2 }}>
+        <button data-size-down onMouseDown={e => e.preventDefault()}
+          onClick={() => { const a = apiRef.current; if (a && a.hasSelection()) a.wordSize(-1); else stepEditorSize(-1); }}
+          title={`Smaller — the selected words (⌘⇧,), or with nothing selected the whole page (now ${size}px)`}
+          style={{ ...base, fontSize: 11 }}>A−</button>
+        <button data-size-up onMouseDown={e => e.preventDefault()}
+          onClick={() => { const a = apiRef.current; if (a && a.hasSelection()) a.wordSize(1); else stepEditorSize(1); }}
+          title={`Bigger — the selected words (⌘⇧.), or with nothing selected the whole page (now ${size}px)`}
+          style={{ ...base, fontSize: 15 }}>A+</button>
+      </span>
     </>
   );
 }
@@ -1944,7 +2040,7 @@ function NoteEntryForm({ entry, onSave, onCancel, onDelete, todoCategories, onAd
   const apiRef = useRef(null);
   const handleCreateTodo = () => {
     const selected = (apiRef.current?.selectedText() || "").trim();
-    const todoText = (selected || text.trim()).replace(/\*\*/g, "").replace(/__/g, "");
+    const todoText = (selected || text.trim()).replace(/\*\*/g, "").replace(/__/g, "").replace(new RegExp(SIZE_RE_SRC, "g"), "$2");
     if (todoText) setTodoPicker({ text: todoText });
   };
   const handlePickCategory = (cat) => {
@@ -2246,7 +2342,7 @@ function FloatingNotePanel({
 
   const handleCreateTodo = () => {
     const selected = (apiRef.current?.selectedText() || "").trim();
-    const todoText = (selected || text.trim()).replace(/\*\*/g, "").replace(/__/g, "");
+    const todoText = (selected || text.trim()).replace(/\*\*/g, "").replace(/__/g, "").replace(new RegExp(SIZE_RE_SRC, "g"), "$2");
     if (todoText) setTodoPicker({ text: todoText });
   };
 
@@ -2583,7 +2679,7 @@ function escapeRegExp(str) {
 }
 // Plain searchable text: drop **bold** / __underline__ markers, flatten newlines
 function plainText(str) {
-  return (str || "").replace(/\*\*|__|\[\[|\]\]/g, "").replace(/\s*\n\s*/g, " ").trim();
+  return stripSizes(str).replace(/\*\*|__|\[\[|\]\]/g, "").replace(/\s*\n\s*/g, " ").trim();
 }
 function searchTerms(query) {
   return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -3785,14 +3881,43 @@ export default function Planner() {
       const moving = source.find(e => e.id === dragId);
       if (!moving) return null;
       const target = fromCat === toCat ? source : getList(toCat);
-      const rest = orderEntries(kind, target).filter(e => e.id !== dragId);
+      // Library pages carry the pages tucked under them; the group lands at the
+      // level of the page it's dropped next to.
+      let block = [moving];
+      if (kind === "library") {
+        const ordSrc = orderEntries(kind, source);
+        const srcLv = libraryTree(ordSrc).levels;
+        const at = ordSrc.findIndex(e => e.id === dragId);
+        block = [ordSrc[at]];
+        for (let j = at + 1; j < ordSrc.length && srcLv[j] > srcLv[at]; j++) block.push(ordSrc[j]);
+        if (targetId && block.some(e => e.id === targetId)) return null;
+        const ordTgt = orderEntries(kind, target);
+        const tgtLv = libraryTree(ordTgt).levels;
+        const ti = targetId ? ordTgt.findIndex(e => e.id === targetId) : -1;
+        let rootLevel = ti === -1 ? 0 : tgtLv[ti];
+        // dropped just under a page whose sub-pages are showing → becomes its first sub-page
+        if (ti !== -1 && !before && !ordTgt[ti].hideChildren && ti + 1 < ordTgt.length && tgtLv[ti + 1] > tgtLv[ti] && ordTgt[ti + 1].id !== dragId) rootLevel = tgtLv[ti] + 1;
+        const shift = rootLevel - srcLv[at];
+        const srcLvMap = new Map(ordSrc.map((e, k) => [e.id, srcLv[k]]));
+        block = block.map(e => ({ ...e, indent: Math.max(0, Math.min(MAX_PAGE_INDENT, srcLvMap.get(e.id) + shift)) }));
+      }
+      const blockIds = new Set(block.map(e => e.id));
+      const rest = orderEntries(kind, target).filter(e => !blockIds.has(e.id));
       let idx = 0;
       if (targetId) {
         idx = rest.findIndex(e => e.id === targetId);
         if (idx === -1) return null;
-        if (!before) idx += 1;
+        if (!before) {
+          idx += 1;
+          if (kind === "library" && rest[idx - 1].hideChildren) {
+            // the target's sub-pages are folded away: land after the whole group
+            const lv = libraryTree(rest).levels;
+            const base = lv[idx - 1];
+            while (idx < rest.length && lv[idx] > base) idx++;
+          }
+        }
       }
-      rest.splice(idx, 0, moving);
+      rest.splice(idx, 0, ...block);
       const posOf = new Map(rest.map((e, i) => [e.id, i]));
       const newTarget = rest.map(e => ({ ...e, pos: posOf.get(e.id) }));
       let next;
@@ -3802,24 +3927,31 @@ export default function Planner() {
         next = { ...d, notes: { ...d.notes, [weekKey]: wk } };
       } else {
         const library = { ...d.library, [toCat]: newTarget };
-        if (fromCat !== toCat) library[fromCat] = source.filter(e => e.id !== dragId);
+        if (fromCat !== toCat) library[fromCat] = source.filter(e => !blockIds.has(e.id));
         next = { ...d, library };
       }
       if (fromCat !== toCat) {
         // open the category it landed in; links scoped to the old category follow the page
         const key = kind === "note" ? "noteCollapsed" : "libraryCollapsed";
         next[key] = { ...(d[key] || {}), [toCat]: false };
-        if (kind === "library" && (d.links || []).some(l => l.pageId === dragId && l.category === fromCat)) {
-          next.links = d.links.map(l => (l.pageId === dragId && l.category === fromCat ? { ...l, category: toCat } : l));
+        if (kind === "library" && (d.links || []).some(l => blockIds.has(l.pageId) && l.category === fromCat)) {
+          next.links = d.links.map(l => (blockIds.has(l.pageId) && l.category === fromCat ? { ...l, category: toCat } : l));
         }
       }
       return next;
     });
     if (fromCat !== toCat) {
+      const movedIds = new Set([dragId]);
+      if (kind === "library") {
+        const src = orderEntries(kind, (dataRef.current?.library?.[toCat]) || []);
+        // (after the move, the group sits together in toCat; collect it from the stored data)
+        const at = src.findIndex(e => e.id === dragId);
+        if (at !== -1) { const lv = libraryTree(src).levels; for (let j = at + 1; j < src.length && lv[j] > lv[at]; j++) movedIds.add(src[j].id); }
+      }
       setFloatingNotes(list => list.map(p => {
-        if (!(p.tabs || []).some(t => t.kind === kind && t.entryId === dragId)) return p;
-        const tabs = p.tabs.map(t => (t.kind === kind && t.entryId === dragId ? { ...t, category: toCat } : t));
-        return { ...p, tabs, category: p.kind === kind && p.entryId === dragId ? toCat : p.category };
+        if (!(p.tabs || []).some(t => t.kind === kind && movedIds.has(t.entryId))) return p;
+        const tabs = p.tabs.map(t => (t.kind === kind && movedIds.has(t.entryId) ? { ...t, category: toCat } : t));
+        return { ...p, tabs, category: p.kind === kind && movedIds.has(p.entryId) ? toCat : p.category };
       }));
     }
   };
@@ -3868,7 +4000,53 @@ export default function Planner() {
     );
   };
   const endCardDrag = () => { cardDragRef.current = null; cardDropRef.current = null; setCardDrag(null); setCardDrop(null); };
-  const renderEntryCard = (kind, cat, weekKey, entry, cc) => {
+
+  // ─── LIBRARY PAGE NESTING ───
+  // Each page can sit up to 3 steps to the right, under the page above it.
+  // Stored as `indent`; a page can never be more than one step deeper than
+  // the page above it, so the effective level is worked out in order.
+  const MAX_PAGE_INDENT = 3;
+  const libraryTree = (ordered) => {
+    const levels = [];
+    ordered.forEach((e, i) => {
+      const want = Math.max(0, Math.min(MAX_PAGE_INDENT, e.indent || 0));
+      levels.push(i === 0 ? 0 : Math.min(want, levels[i - 1] + 1));
+    });
+    // children count + which pages are hidden under a folded parent
+    const childCount = ordered.map((_, i) => { let n = 0; for (let j = i + 1; j < ordered.length && levels[j] > levels[i]; j++) n++; return n; });
+    const hidden = new Set();
+    ordered.forEach((e, i) => {
+      if (!e.hideChildren || hidden.has(e.id)) return;
+      for (let j = i + 1; j < ordered.length && levels[j] > levels[i]; j++) hidden.add(ordered[j].id);
+    });
+    return { levels, childCount, hidden };
+  };
+  const setPageIndent = (cat, entryId, delta) => persistUpdate(d => {
+    const list = d.library?.[cat];
+    if (!list) return null;
+    const ordered = orderEntries("library", list);
+    const { levels } = libraryTree(ordered);
+    const i = ordered.findIndex(e => e.id === entryId);
+    if (i === -1) return null;
+    const cur = levels[i];
+    const max = i === 0 ? 0 : Math.min(MAX_PAGE_INDENT, levels[i - 1] + 1);
+    const nextLevel = Math.max(0, Math.min(max, cur + delta));
+    if (nextLevel === cur) return null;
+    const shift = nextLevel - cur;
+    // the page's own sub-pages move with it
+    const ids = new Set([entryId]);
+    for (let j = i + 1; j < ordered.length && levels[j] > cur; j++) ids.add(ordered[j].id);
+    const lvl = new Map(ordered.map((e, k) => [e.id, levels[k]]));
+    return { ...d, library: { ...d.library, [cat]: list.map(e => (ids.has(e.id) ? { ...e, indent: Math.max(0, Math.min(MAX_PAGE_INDENT, lvl.get(e.id) + shift)) } : e)) } };
+  });
+  const togglePageChildren = (cat, entryId) => persistUpdate(d => {
+    const list = d.library?.[cat];
+    if (!list) return null;
+    return { ...d, library: { ...d.library, [cat]: list.map(e => (e.id === entryId ? { ...e, hideChildren: !e.hideChildren } : e)) } };
+  });
+
+  const renderEntryCard = (kind, cat, weekKey, entry, cc, tree) => {
+    const level = tree ? tree.level : 0;
     const collapsed = isEntryCollapsed(kind, entry);
     const label = entry.title || entryLabel(entry);
     const sameList = (dr) => dr && dr.kind === kind && dr.weekKey === weekKey && dr.id !== entry.id;
@@ -3903,6 +4081,7 @@ export default function Planner() {
         }}
         style={{
         position: "relative",
+        marginLeft: level * 32,
         opacity: cardDrag === entry.id ? 0.4 : 1,
         padding: collapsed ? "7px 14px 7px 30px" : "10px 14px 10px 30px", marginBottom: collapsed ? 6 : 8,
         background: cc.bg, borderRadius: 8,
@@ -3916,6 +4095,18 @@ export default function Planner() {
         onMouseEnter={e => e.currentTarget.style.boxShadow = "0 1px 4px rgba(0,0,0,0.08)"}
         onMouseLeave={e => e.currentTarget.style.boxShadow = "none"}
       >
+        {level > 0 && (
+          <div aria-hidden style={{ position: "absolute", left: -20, top: collapsed ? -6 : -8, width: 14, height: collapsed ? 24 : 26,
+            borderLeft: "1.5px solid #D9D2C5", borderBottom: "1.5px solid #D9D2C5", borderBottomLeftRadius: 6, pointerEvents: "none" }} />
+        )}
+        {tree && (
+          <div className="page-indent" onClick={e => e.stopPropagation()} style={{ position: "absolute", right: 8, top: collapsed ? 5 : 8, zIndex: 2, display: "flex", gap: 2, background: "#FFFDFA", borderRadius: 6, padding: "1px 3px", boxShadow: "0 0 0 1px #E3DDD2, 0 1px 3px rgba(60,40,10,0.10)" }}>
+            <button data-outdent onClick={() => setPageIndent(cat, entry.id, -1)} disabled={level === 0}
+              title="Move left (out from under the page above)" style={indentBtn(level === 0)}>⇤</button>
+            <button data-indent onClick={() => setPageIndent(cat, entry.id, 1)} disabled={!tree.canIndent}
+              title="Move right (tuck under the page above)" style={indentBtn(!tree.canIndent)}>⇥</button>
+          </div>
+        )}
         {cardDrop && cardDrop.id === entry.id && (
           <div style={{
             position: "absolute", left: -3, right: 0, [cardDrop.before ? "top" : "bottom"]: collapsed ? -5 : -6,
@@ -3937,6 +4128,7 @@ export default function Planner() {
               fontSize: entry.title ? 16 : 15, fontWeight: entry.title ? 600 : 400, color: isLinkedPage(kind, entry) ? LINKED_GREEN : entry.title ? "#2B2B2B" : "#444441",
               overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "0 1 auto", minWidth: 0,
             }}>{label}</span>
+            {tree && tree.children > 0 && <PageFold tree={tree} entry={entry} onClick={() => togglePageChildren(cat, entry.id)} />}
             <span style={{ fontSize: 12, color: cc.text, opacity: 0.7, whiteSpace: "nowrap", marginLeft: "auto" }}>
               {formatNoteTimestamp(entry.createdAt)}
               {findPanelFor(kind, entry.id) && <span style={{ marginLeft: 8, fontWeight: 600 }}>⧉</span>}
@@ -3946,7 +4138,8 @@ export default function Planner() {
           <>
             {entry.title && (
               <div style={{ fontSize: 16, fontWeight: 600, color: isLinkedPage(kind, entry) ? LINKED_GREEN : "#2B2B2B", marginBottom: entry.text ? 4 : 0 }}
-                title={isLinkedPage(kind, entry) ? "Other notes link to this page" : undefined}>{entry.title}</div>
+                title={isLinkedPage(kind, entry) ? "Other notes link to this page" : undefined}>{entry.title}
+                {tree && tree.children > 0 && <PageFold tree={tree} entry={entry} onClick={() => togglePageChildren(cat, entry.id)} />}</div>
             )}
             {entry.text && (
               <div style={{ fontSize: 15, lineHeight: 1.6, color: "#2B2B2B", whiteSpace: "pre-wrap" }}>
@@ -3967,6 +4160,15 @@ export default function Planner() {
       </div>
     );
   };
+
+  const indentBtn = (off) => ({ fontSize: 13, lineHeight: 1, padding: "2px 5px", border: "none", background: "transparent",
+    color: off ? "#CFC9BE" : "#8A8680", cursor: off ? "default" : "pointer", borderRadius: 4 });
+  const PageFold = ({ tree, entry, onClick }) => (
+    <button data-page-fold onClick={e => { e.stopPropagation(); onClick(); }}
+      title={entry.hideChildren ? `Show ${tree.children} page${tree.children === 1 ? "" : "s"} underneath` : "Hide the pages underneath"}
+      style={{ fontSize: 12, lineHeight: 1, padding: "2px 6px", marginLeft: 8, border: "none", background: "transparent", color: "#A8A29A", cursor: "pointer", borderRadius: 6, fontWeight: 400, whiteSpace: "nowrap" }}
+    >{entry.hideChildren ? `⊕ ${tree.children}` : "⊖"}</button>
+  );
 
   const cardAutoProps = (kind, category, weekKey, entry) => ({
     autoLinks: activeLinksFor({ kind, category, entryId: entry.id, ...prefsOf(entry) }),
@@ -4033,7 +4235,15 @@ export default function Planner() {
       } else if (r.kind === "library") {
         next.activeTab = "library";
         const libList = d.library?.[r.key];
-        if (libList) next.library = { ...d.library, [r.key]: libList.map(e => (e.id === r.id ? { ...e, collapsed: false } : e)) };
+        if (libList) {
+          // also unfold any parent page it's tucked under
+          const ordered = orderEntries("library", libList);
+          const { levels } = libraryTree(ordered);
+          const at = ordered.findIndex(e => e.id === r.id);
+          const open = new Set();
+          for (let j = at - 1, lv = levels[at]; j >= 0 && lv > 0; j--) if (levels[j] < lv) { open.add(ordered[j].id); lv = levels[j]; }
+          next.library = { ...d.library, [r.key]: libList.map(e => (e.id === r.id ? { ...e, collapsed: false } : open.has(e.id) ? { ...e, hideChildren: false } : e)) };
+        }
         next.libraryCollapsed = { ...(d.libraryCollapsed || {}), [r.key]: false };
         const cats = d.libraryCategories || DEFAULT_LIBRARY_CATEGORIES;
         const idx = cats.indexOf(r.key);
@@ -5484,7 +5694,13 @@ export default function Planner() {
                     {entries.length === 0 && (
                       <div style={{ fontSize: 12, color: "#999996", paddingLeft: 8, fontStyle: "italic" }}>no entries</div>
                     )}
-                    {entries.map(entry => renderEntryCard("library", cat, null, entry, cc))}
+                    {(() => {
+                      const t = libraryTree(entries);
+                      return entries.map((entry, i) => t.hidden.has(entry.id) ? null : renderEntryCard("library", cat, null, entry, cc, {
+                        level: t.levels[i], children: t.childCount[i],
+                        canIndent: i > 0 && t.levels[i] < Math.min(MAX_PAGE_INDENT, t.levels[i - 1] + 1),
+                      }));
+                    })()}
                   </div>
                 )}
               </div>
