@@ -2517,9 +2517,22 @@ function orderEntries(kind, list) {
 }
 
 // ─── KEYBOARD SHORTCUTS ──────────────────────────────────────────
+// Calendar views, in the order D steps through them
+// Today's card: white paper with a warm edge, so coloured event names stay readable
+const TODAY_BG = "#FFFFFF";
+const TODAY_BORDER = "#E8C998";
+const TODAY_ACCENT = "#B0601C";
+
+const CAL_VIEWS = [
+  { key: "day", label: "Day" },
+  { key: "workweek", label: "Mon–Fri" },
+  { key: "week", label: "Week" },
+];
+const NEXT_VIEW = { week: "workweek", workweek: "day", day: "week" };
+
 const SHORTCUTS = [
   ["1 / 2 / 3", "To-Do / Notes / Library"],
-  ["D", "Day view ⇄ Week view"],
+  ["D", "Cycle the calendar: Week → Mon–Fri → Day"],
   ["← / →", "Previous / next week (day, in Day view)"],
   ["T", "New to-do — pick a category"],
   ["N", "New note — pick a category"],
@@ -4485,7 +4498,7 @@ export default function Planner() {
       "1": () => setActiveTab("todo"),
       "2": () => setActiveTab("notes"),
       "3": () => setActiveTab("library"),
-      "d": () => { if (!isMobile) persist({ ...data, calendarView: view === "week" ? "day" : "week", hideCalendar: false }); },
+      "d": () => { if (!isMobile) persist({ ...data, calendarView: NEXT_VIEW[view] || "week", hideCalendar: false }); },
       "ArrowLeft": () => step(-1),
       "ArrowRight": () => step(1),
       "t": () => setQuickPick({ kind: "todo" }),
@@ -4812,9 +4825,10 @@ export default function Planner() {
         onDragOver={e => handlePlanDragOver(e, day, wkMonday, null)}
         onDrop={e => handlePlanDrop(e, day, wkMonday, null)}
         style={{
-        background: today ? "#E6F1FB" : "#FFFDFA", borderRadius: "8px",
+        background: today ? TODAY_BG : "#FFFDFA", borderRadius: "8px",
         padding: compact ? "8px 10px" : "12px 16px",
-        border: today ? "0.5px solid #85B7EB" : "0.5px solid #DDD7CC",
+        border: today ? `1px solid ${TODAY_BORDER}` : "0.5px solid #DDD7CC",
+        boxShadow: today ? "0 1px 6px rgba(120,80,20,0.10)" : "none",
         minHeight: compact ? 90 : 60,
         overflow: "hidden",
         outline: planDropCell === planCellKey(day, wkMonday) && !(planDrag && planCellKey(planDrag.day, planDrag.monday) === planDropCell)
@@ -4823,10 +4837,11 @@ export default function Planner() {
       }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: compact ? 6 : 8 }}>
           <div>
-            <span style={{ fontSize: 16, fontWeight: today ? 700 : 600, color: today ? "#185FA5" : "#2B2B2B" }}>{day}</span>
-            <span style={{ fontSize: 12, fontWeight: today ? 600 : 400, color: today ? "#185FA5" : "#999996", marginLeft: 5 }}>{formatDate(date)}</span>
+            <span style={{ fontSize: 16, fontWeight: today ? 700 : 600, color: today ? TODAY_ACCENT : "#2B2B2B" }}>{day}</span>
+            <span style={{ fontSize: 12, fontWeight: today ? 600 : 400, color: today ? TODAY_ACCENT : "#999996", marginLeft: 5 }}>{formatDate(date)}</span>
+            {today && !compact && <span style={{ fontSize: 11, fontWeight: 600, color: TODAY_ACCENT, background: "#FBEBD8", borderRadius: 10, padding: "1px 7px", marginLeft: 8, letterSpacing: 0.3, verticalAlign: 2 }}>TODAY</span>}
           </div>
-          <button onClick={() => setModal({ type: "addSchedule", day })} style={{ fontSize: 16, lineHeight: 1, padding: "0 4px", border: "none", background: "transparent", color: today ? "#185FA5" : "#999996", cursor: "pointer" }} title="Add event">+</button>
+          <button onClick={() => setModal({ type: "addSchedule", day })} style={{ fontSize: 16, lineHeight: 1, padding: "0 4px", border: "none", background: "transparent", color: today ? TODAY_ACCENT : "#999996", cursor: "pointer" }} title="Add event">+</button>
         </div>
         {items.length === 0 && !compact && (
           <div style={{ fontSize: 13, color: "#999996", fontStyle: "italic", padding: "4px 0" }}>no events</div>
@@ -4911,8 +4926,8 @@ export default function Planner() {
                 // Subtle inset panel distinguishes the to-do zone from the
                 // timed-events zone above. Uses a translucent wash so it works
                 // over both the normal cell and today's blue cell.
-                background: "rgba(0,0,0,0.035)",
-                borderTop: "1px solid rgba(0,0,0,0.09)",
+                background: "rgba(150,105,40,0.055)",
+                borderTop: "1px solid rgba(150,105,40,0.14)",
                 borderRadius: "0 0 6px 6px",
                 margin: compact ? "6px -10px -8px" : "10px -16px -12px",
                 padding: compact ? "5px 10px 7px" : "8px 16px 10px",
@@ -5033,12 +5048,22 @@ export default function Planner() {
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >⌕ Search</button>
               {!isMobile && !data.hideCalendar && (
-                <button onClick={() => persist({ ...data, calendarView: (data.calendarView || "week") === "week" ? "day" : "week" })} style={{
-                  fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
-                }}
-                  onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
-                >{(data.calendarView || "week") === "week" ? "Day view" : "Week view"}</button>
+                <div data-cal-views title="Calendar view (D cycles)" style={{ display: "inline-flex", border: "0.5px solid #DDD7CC", borderRadius: 6, overflow: "hidden" }}>
+                  {CAL_VIEWS.map((v, i) => {
+                    const on = (data.calendarView || "week") === v.key;
+                    return (
+                      <button key={v.key} data-cal-view={v.key} data-on={on ? "1" : "0"} onClick={() => persist({ ...data, calendarView: v.key })} style={{
+                        fontSize: 12, padding: "3px 9px", border: "none", borderRadius: 0,
+                        borderLeft: i ? "0.5px solid #DDD7CC" : "none",
+                        background: on ? "#F1EDE6" : "transparent", color: on ? "#2B2B2B" : "#999996",
+                        fontWeight: on ? 600 : 400, cursor: "pointer",
+                      }}
+                        onMouseEnter={e => { if (!on) e.currentTarget.style.color = "#666663"; }}
+                        onMouseLeave={e => { if (!on) e.currentTarget.style.color = "#999996"; }}
+                      >{v.label}</button>
+                    );
+                  })}
+                </div>
               )}
               <button onClick={() => document.getElementById("ics-file-input")?.click()} style={{
                 fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
@@ -5113,6 +5138,12 @@ export default function Planner() {
         {!data.hideCalendar && !isMobile && (data.calendarView || "week") === "week" && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 6 }}>
             {DAYS.map((day, i) => renderDayEvents(day, weekDates[i], { compact: true }))}
+          </div>
+        )}
+        {/* Desktop: Mon–Fri (weekend left out, so each day gets more room) */}
+        {!data.hideCalendar && !isMobile && data.calendarView === "workweek" && (
+          <div data-workweek style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 }}>
+            {DAYS.slice(0, 5).map((day, i) => renderDayEvents(day, weekDates[i], { compact: true }))}
           </div>
         )}
         {/* Desktop: spotlight day view */}
