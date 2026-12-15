@@ -2525,6 +2525,9 @@ const TODAY_TASKS_BG = "#F8E6C9";  // deeper honey band for the day's to-dos
 const TODAY_TASKS_LINE = "#E6C189";
 const TODAY_ACCENT = "#B0601C";
 
+// Outline of the small tool buttons (Hide, Search, Categories…)
+const TOOL_BORDER = "#BDB3A3";
+
 const CAL_VIEWS = [
   { key: "day", label: "Day" },
   { key: "workweek", label: "Mon–Fri" },
@@ -5038,25 +5041,25 @@ export default function Planner() {
             </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
               <button onClick={() => persist({ ...data, hideCalendar: !data.hideCalendar })} style={{
-                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >{data.hideCalendar ? "Show" : "Hide"}</button>
               <button onClick={() => setSearchOpen(true)} title="Search (⌘K or /)" style={{
-                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >⌕ Search</button>
               {!isMobile && !data.hideCalendar && (
-                <div data-cal-views title="Calendar view (D cycles)" style={{ display: "inline-flex", border: "0.5px solid #DDD7CC", borderRadius: 6, overflow: "hidden" }}>
+                <div data-cal-views title="Calendar view (D cycles)" style={{ display: "inline-flex", border: `1px solid ${TOOL_BORDER}`, borderRadius: 6, overflow: "hidden" }}>
                   {CAL_VIEWS.map((v, i) => {
                     const on = (data.calendarView || "week") === v.key;
                     return (
                       <button key={v.key} data-cal-view={v.key} data-on={on ? "1" : "0"} onClick={() => persist({ ...data, calendarView: v.key })} style={{
                         fontSize: 12, padding: "3px 9px", border: "none", borderRadius: 0,
-                        borderLeft: i ? "0.5px solid #DDD7CC" : "none",
+                        borderLeft: i ? `1px solid ${TOOL_BORDER}` : "none",
                         background: on ? "#F1EDE6" : "transparent", color: on ? "#2B2B2B" : "#999996",
                         fontWeight: on ? 600 : 400, cursor: "pointer",
                       }}
@@ -5068,7 +5071,7 @@ export default function Planner() {
                 </div>
               )}
               <button onClick={() => document.getElementById("ics-file-input")?.click()} style={{
-                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
@@ -5106,14 +5109,14 @@ export default function Planner() {
                 a.click();
                 URL.revokeObjectURL(url);
               }} style={{
-                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+                fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
               }}
                 onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
               >Export</button>
               {!isMobile && (
                 <button onClick={() => setShowKeys(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" style={{
-                  fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+                  fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
                 }}
                   onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
                   onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
@@ -5239,7 +5242,7 @@ export default function Planner() {
           {activeTab === "todo" && (
             <>
             <button onClick={() => setModal({ type: "manageCategories" })} style={{
-              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
             }}
               onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
               onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
@@ -5251,7 +5254,7 @@ export default function Planner() {
                   fontSize: 12, padding: "3px 8px",
                   background: data.showCompleted ? "#EAF3DE" : "transparent",
                   color: data.showCompleted ? "#3B6D11" : "#999996",
-                  borderColor: data.showCompleted ? "#C0DD97" : undefined,
+                  borderColor: data.showCompleted ? "#A9CC7A" : TOOL_BORDER,
                 }}>Done this week ({weekCompleted.length})</button>
               );
             })()}
@@ -5263,7 +5266,7 @@ export default function Planner() {
                   fontSize: 12, padding: "3px 8px",
                   background: on ? "#FCEBEB" : "transparent",
                   color: on || n > 0 ? "#A32D2D" : "#999996",
-                  borderColor: on ? "#F09595" : undefined,
+                  borderColor: on ? "#F09595" : TOOL_BORDER,
                 }}>Overdue ({n})</button>
               );
             })()}
@@ -5271,14 +5274,14 @@ export default function Planner() {
               fontSize: 12, padding: "3px 8px",
               background: data.showAllCompleted ? "#EAF3DE" : "transparent",
               color: data.showAllCompleted ? "#3B6D11" : "#999996",
-              borderColor: data.showAllCompleted ? "#C0DD97" : undefined,
+              borderColor: data.showAllCompleted ? "#A9CC7A" : TOOL_BORDER,
             }}>All completed ({data.completed.length})</button>
             </>
           )}
           {activeTab === "notes" && (
             <>
             <button onClick={() => setModal({ type: "manageNoteCategories" })} style={{
-              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
             }}
               onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
               onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
@@ -5299,7 +5302,7 @@ export default function Planner() {
           {activeTab === "library" && (
             <>
             <button onClick={() => setModal({ type: "manageLibraryCategories" })} style={{
-              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: "#DDD7CC", cursor: "pointer",
+              fontSize: 12, padding: "3px 8px", background: "transparent", color: "#999996", borderColor: TOOL_BORDER, cursor: "pointer",
             }}
               onMouseEnter={e => { e.currentTarget.style.background = "#f2f1ee"; e.currentTarget.style.color = "#666663"; }}
               onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#999996"; }}
