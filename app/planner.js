@@ -2519,8 +2519,10 @@ function orderEntries(kind, list) {
 // ─── KEYBOARD SHORTCUTS ──────────────────────────────────────────
 // Calendar views, in the order D steps through them
 // Today's card: white paper with a warm edge, so coloured event names stay readable
-const TODAY_BG = "#FFFFFF";
-const TODAY_BORDER = "#E8C998";
+const TODAY_BG = "#FFF5E6";        // light honey — stands off the cream page
+const TODAY_BORDER = "#DDAE6A";
+const TODAY_TASKS_BG = "#F8E6C9";  // deeper honey band for the day's to-dos
+const TODAY_TASKS_LINE = "#E6C189";
 const TODAY_ACCENT = "#B0601C";
 
 const CAL_VIEWS = [
@@ -4827,8 +4829,8 @@ export default function Planner() {
         style={{
         background: today ? TODAY_BG : "#FFFDFA", borderRadius: "8px",
         padding: compact ? "8px 10px" : "12px 16px",
-        border: today ? `1px solid ${TODAY_BORDER}` : "0.5px solid #DDD7CC",
-        boxShadow: today ? "0 1px 6px rgba(120,80,20,0.10)" : "none",
+        border: today ? `1.5px solid ${TODAY_BORDER}` : "0.5px solid #DDD7CC",
+        boxShadow: today ? "0 2px 10px rgba(140,90,20,0.14)" : "none",
         minHeight: compact ? 90 : 60,
         overflow: "hidden",
         outline: planDropCell === planCellKey(day, wkMonday) && !(planDrag && planCellKey(planDrag.day, planDrag.monday) === planDropCell)
@@ -4839,7 +4841,7 @@ export default function Planner() {
           <div>
             <span style={{ fontSize: 16, fontWeight: today ? 700 : 600, color: today ? TODAY_ACCENT : "#2B2B2B" }}>{day}</span>
             <span style={{ fontSize: 12, fontWeight: today ? 600 : 400, color: today ? TODAY_ACCENT : "#999996", marginLeft: 5 }}>{formatDate(date)}</span>
-            {today && !compact && <span style={{ fontSize: 11, fontWeight: 600, color: TODAY_ACCENT, background: "#FBEBD8", borderRadius: 10, padding: "1px 7px", marginLeft: 8, letterSpacing: 0.3, verticalAlign: 2 }}>TODAY</span>}
+            {today && !compact && <span style={{ fontSize: 11, fontWeight: 600, color: TODAY_ACCENT, background: "#F5DDB4", borderRadius: 10, padding: "1px 7px", marginLeft: 8, letterSpacing: 0.3, verticalAlign: 2 }}>TODAY</span>}
           </div>
           <button onClick={() => setModal({ type: "addSchedule", day })} style={{ fontSize: 16, lineHeight: 1, padding: "0 4px", border: "none", background: "transparent", color: today ? TODAY_ACCENT : "#999996", cursor: "pointer" }} title="Add event">+</button>
         </div>
@@ -4926,8 +4928,8 @@ export default function Planner() {
                 // Subtle inset panel distinguishes the to-do zone from the
                 // timed-events zone above. Uses a translucent wash so it works
                 // over both the normal cell and today's blue cell.
-                background: "rgba(150,105,40,0.055)",
-                borderTop: "1px solid rgba(150,105,40,0.14)",
+                background: today ? TODAY_TASKS_BG : "rgba(150,105,40,0.055)",
+                borderTop: `1px solid ${today ? TODAY_TASKS_LINE : "rgba(150,105,40,0.14)"}`,
                 borderRadius: "0 0 6px 6px",
                 margin: compact ? "6px -10px -8px" : "10px -16px -12px",
                 padding: compact ? "5px 10px 7px" : "8px 16px 10px",
