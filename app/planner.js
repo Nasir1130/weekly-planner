@@ -367,6 +367,7 @@ const catBlockLook = (indent, hasOpenChildren, gap) => (indent > 0
   : { marginLeft: 0, marginBottom: hasOpenChildren ? 4 : gap, position: "relative" });
 // Rename pencils show only when you point at a heading (always faintly on touch screens)
 const HEAD_CSS = `
+[data-cat-dragging] { opacity: 0.45; }
 [data-entry-id] > .page-indent { opacity: 0; transition: opacity 0.12s; }
 [data-entry-id]:hover > .page-indent { opacity: 1; }
 @media (hover: none) { [data-entry-id] > .page-indent { opacity: 1; } }
@@ -891,6 +892,70 @@ function RecurrenceTag({ recurrence }) {
 
 // ─── REUSABLE CATEGORY MANAGER (used for both todo + notes) ──────
 
+// ─── POINTER DRAG ───
+// Moves things by following the mouse directly instead of the browser's
+// built-in drag-and-drop, which some setups refuse (the drag "snaps back").
+// Press, move a few pixels, and a small label follows the pointer; release to
+// drop, Esc to cancel. The page scrolls when you hold near the top or bottom.
+function startPointerDrag(e, { label, onStart, onMove, onDrop, onEnd }) {
+  if (e.button !== 0) return;
+  const t = e.target;
+  if (t.closest && t.closest("button, input, textarea, select, a, [contenteditable='true'], [data-no-drag]")) return;
+  const sx = e.clientX, sy = e.clientY;
+  let active = false, ghost = null, lastX = sx, lastY = sy, scrollTimer = null;
+  const place = () => { if (ghost) { ghost.style.left = lastX + 14 + "px"; ghost.style.top = lastY + 10 + "px"; } };
+  const autoScroll = () => {
+    const edge = 70, h = window.innerHeight;
+    let dy = 0;
+    if (lastY < edge) dy = -Math.ceil((edge - lastY) / 4);
+    else if (lastY > h - edge) dy = Math.ceil((lastY - (h - edge)) / 4);
+    if (dy) { window.scrollBy(0, dy); onMove && onMove(lastX, lastY); }
+  };
+  const move = (ev) => {
+    lastX = ev.clientX; lastY = ev.clientY;
+    if (!active) {
+      if (Math.abs(lastX - sx) + Math.abs(lastY - sy) < 6) return;
+      active = true;
+      ghost = document.createElement("div");
+      ghost.textContent = label;
+      ghost.setAttribute("data-drag-ghost", "");
+      Object.assign(ghost.style, { position: "fixed", zIndex: 9999, pointerEvents: "none", padding: "4px 10px", borderRadius: "6px",
+        background: "#2B2B2B", color: "#FAF8F5", fontSize: "13px", fontWeight: "500", boxShadow: "0 4px 14px rgba(0,0,0,0.25)", whiteSpace: "nowrap", opacity: "0.92" });
+      document.body.appendChild(ghost);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "grabbing";
+      scrollTimer = setInterval(autoScroll, 30);
+      onStart && onStart();
+    }
+    ev.preventDefault();
+    place();
+    onMove && onMove(lastX, lastY);
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", up, true);
+    window.removeEventListener("keydown", key, true);
+    window.removeEventListener("pointercancel", cancel, true);
+    if (scrollTimer) clearInterval(scrollTimer);
+    if (ghost) ghost.remove();
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
+  };
+  const swallowClick = () => {
+    // the release must not also count as a click (which would open / close the category)
+    const stop = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
+    window.addEventListener("click", stop, true);
+    setTimeout(() => window.removeEventListener("click", stop, true), 0);
+  };
+  const up = () => { cleanup(); if (active) { swallowClick(); onDrop && onDrop(); } onEnd && onEnd(); };
+  const cancel = () => { cleanup(); onEnd && onEnd(); };
+  const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); cancel(); } };
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", cancel, true);
+  window.addEventListener("keydown", key, true);
+}
+
 function ManageCategoriesModal({ title, description, categories, palette, onSave, onClose, reservedNames, indents }) {
   const [cats, setCats] = useState(categories.map(c => ({ name: c, originalName: c })));
   const [catIndents, setCatIndents] = useState(() => {
@@ -956,6 +1021,24 @@ function ManageCategoriesModal({ title, description, categories, palette, onSave
     setCatIndents({ ...catIndents, [catName]: clamped });
   };
 
+  const dragIdxRef = useRef(null);
+  const overIdxRef = useRef(null);
+  const startRowDrag = (e, idx) => startPointerDrag(e, {
+    label: cats[idx].name || "Category",
+    onStart: () => { dragIdxRef.current = idx; setDragIdx(idx); },
+    onMove: (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      const row = el && el.closest && el.closest("[data-catwin-row]");
+      if (!row) return;
+      const to = Number(row.dataset.catwinRow);
+      if (overIdxRef.current !== to) { overIdxRef.current = to; setDragOverIdx(to); }
+    },
+    onDrop: () => {
+      const from = dragIdxRef.current, to = overIdxRef.current;
+      if (from !== null && to !== null && from !== to) moveCat(from, to);
+    },
+    onEnd: () => { dragIdxRef.current = null; overIdxRef.current = null; setDragIdx(null); setDragOverIdx(null); },
+  });
   const handleCatDragStart = (e, idx) => {
     setDragIdx(idx);
     e.dataTransfer.effectAllowed = "move";
@@ -1017,12 +1100,11 @@ function ManageCategoriesModal({ title, description, categories, palette, onSave
             {isOver && dragIdx !== null && dragIdx > idx && (
               <div style={{ height: 2, background: "#85B7EB", borderRadius: 1, margin: "2px 0" }} />
             )}
-            <div draggable onDragStart={e => handleCatDragStart(e, idx)} onDragEnd={handleCatDragEnd}
-              onDragOver={e => handleCatDragOver(e, idx)} onDrop={e => handleCatDrop(e, idx)}
+            <div data-catwin-row={idx}
               style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 0",
                 paddingLeft: hasIndents ? indent * 20 : 0,
                 background: dragIdx === idx ? "#f2f1ee" : "transparent", borderRadius: 6, transition: "background 0.1s, padding-left 0.15s" }}>
-              <span style={{ fontSize: 16, lineHeight: 1, color: "#999996", cursor: "grab", padding: "4px 6px", userSelect: "none", flexShrink: 0 }} title="Drag to reorder" data-drag-handle>&#10303;</span>
+              <span onPointerDown={e => startRowDrag(e, idx)} style={{ fontSize: 16, lineHeight: 1, color: "#999996", cursor: "grab", padding: "4px 6px", userSelect: "none", flexShrink: 0, touchAction: "none" }} title="Drag to reorder" data-drag-handle>&#10303;</span>
               <span style={{ width: 12, height: 12, borderRadius: "50%", background: cc.text, flexShrink: 0 }} />
               <input value={cat.name} onChange={e => renameCat(idx, e.target.value)} style={{ flex: 1, fontSize: 14, padding: "6px 10px" }} />
               {hasIndents && (
@@ -2925,6 +3007,7 @@ export default function Planner() {
   const catDragRef = useRef(null);
   const catDropRef = useRef(null);
   const [catDrop, setCatDrop] = useState(null);
+  const [catDrag, setCatDrag] = useState(null);   // the category being moved (dimmed)
   // Dragging note / page cards to reorder them
   const cardDragRef = useRef(null);
   const cardDropRef = useRef(null);
@@ -4635,6 +4718,35 @@ export default function Planner() {
   const endCatDrag = () => { catDragRef.current = null; catDropRef.current = null; setCatDrop(null); };
   // Put on the category heading: drag it to move the category
   const catDragProps = (tab, cat) => (isMobile ? {} : {
+    onPointerDown: e => {
+      const a = document.activeElement;
+      if (a && a.dataset && a.dataset.renameInput !== undefined && e.currentTarget.contains(a)) return;
+      startPointerDrag(e, {
+        label: cat,
+        onStart: () => { catDragRef.current = { tab, cat }; setCatDrag({ tab, cat }); },
+        onMove: (x, y) => {
+          const el = document.elementFromPoint(x, y);
+          const block = el && el.closest && el.closest("[data-cat-block]");
+          if (!block || block.dataset.catTab !== tab) return;
+          const over = block.dataset.catBlock;
+          if (over === cat) { if (catDropRef.current) { catDropRef.current = null; setCatDrop(null); } return; }
+          const r = block.getBoundingClientRect();
+          const before = y < r.top + Math.min(r.height / 2, 60);
+          const cur = catDropRef.current;
+          if (!cur || cur.cat !== over || cur.before !== before) {
+            catDropRef.current = { tab, cat: over, before };
+            setCatDrop({ tab, cat: over, before });
+          }
+        },
+        onDrop: () => {
+          const tgt = catDropRef.current;
+          if (tgt && tgt.cat !== cat) reorderCategory(tab, cat, tgt.cat, tgt.before);
+        },
+        onEnd: () => { endCatDrag(); setCatDrag(null); },
+      });
+    },
+  });
+  const catDragPropsOld = (tab, cat) => (isMobile ? {} : {
     draggable: true,
     onDragStart: e => {
       const a = document.activeElement;
@@ -4653,7 +4765,9 @@ export default function Planner() {
     },
   });
   // Put on the whole category block: dropping another category above / below it
-  const catDropProps = (tab, cat) => ({
+  const catDropProps = (tab, cat) => ({ "data-cat-block": cat, "data-cat-tab": tab,
+    ...(catDrag && catDrag.tab === tab && catDrag.cat === cat ? { "data-cat-dragging": "" } : {}) });
+  const catDropPropsOld = (tab, cat) => ({
     onDragOver: e => {
       const dr = catDragRef.current;
       if (!dr || dr.tab !== tab || dr.cat === cat) return;
